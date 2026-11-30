@@ -1,4 +1,4 @@
-const CACHE_NAME = 'kakeibo-pwa-v2';
+const CACHE_NAME = 'kakeibo-pwa-v3';
 const APP_ASSETS = [
   './',
   './index.html',
@@ -30,7 +30,6 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const url = event.request.url;
-  // GAS APIへの通信はキャッシュせず常にネットワークへ
   if (url.includes('script.google.com') || url.includes('script.googleusercontent.com')) {
     return;
   }
@@ -38,7 +37,6 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Network-First for index.html so updates appear promptly, Cache-First for libraries
   if (event.request.mode === 'navigate' || url.endsWith('index.html')) {
     event.respondWith(
       fetch(event.request)
