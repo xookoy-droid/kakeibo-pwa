@@ -1,0 +1,1456 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>家計簿アプリ</title>
+  <link rel="manifest" href="./manifest.json" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+  <style>
+    [v-cloak] { display: none; }
+    body { -webkit-tap-highlight-color: transparent; }
+    .safe-bottom { padding-bottom: env(safe-area-inset-bottom); }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-800 antialiased selection:bg-sky-200">
+<div id="app" v-cloak class="min-h-screen flex flex-col pb-20 md:pb-6">
+
+  <!-- ヘッダー -->
+  <header class="sticky top-0 z-30 bg-slate-900 text-white shadow-md">
+    <div class="max-w-5xl mx-auto px-3 sm:px-4 h-14 flex items-center justify-between gap-2">
+      <div class="flex items-center gap-2 min-w-0">
+        <span class="w-8 h-8 rounded-lg bg-sky-500/20 border border-sky-400/40 flex items-center justify-center text-sky-400 font-bold text-lg shrink-0">¥</span>
+        <div class="truncate">
+          <div class="font-bold text-sm sm:text-base leading-tight truncate">家計簿</div>
+          <div class="text-[11px] text-slate-400 flex items-center gap-1.5">
+            <span v-if="isOnline" class="inline-flex items-center gap-1 text-emerald-400">
+              <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>オンライン
+            </span>
+            <span v-else class="inline-flex items-center gap-1 text-amber-400">
+              <span class="w-1.5 h-1.5 rounded-full bg-amber-400"></span>オフライン
+            </span>
+            <span v-if="role === 'viewer'" class="px-1.5 py-0.2 rounded bg-violet-500/30 text-violet-200 border border-violet-400/30">閲覧専用</span>
+            <span v-else-if="role === 'admin'" class="px-1.5 py-0.2 rounded bg-sky-500/20 text-sky-200 border border-sky-400/30">編集可</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- PC用ナビ -->
+      <nav class="hidden md:flex items-center gap-1 text-sm">
+        <button v-for="t in tabs" :key="t.id" @click="activeTab = t.id"
+          class="px-3 py-1.5 rounded-lg transition font-medium"
+          :class="activeTab === t.id ? 'bg-sky-500 text-white' : 'text-slate-300 hover:bg-slate-800'">
+          {{ t.label }}
+        </button>
+      </nav>
+
+      <!-- 同期ステータス＆ボタン -->
+      <div class="flex items-center gap-2 shrink-0">
+        <span v-if="pendingCount > 0"
+          class="px-2 py-0.5 rounded-full text-xs font-bold bg-amber-500 text-slate-950 animate-pulse"
+          title="オフラインで保存された未送信データ">
+          未同期 {{ pendingCount }}
+        </span>
+        <button @click="syncNow(false)" :disabled="isSyncing || !isConfigured"
+          class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-slate-700 flex items-center gap-1.5 transition">
+          <svg class="w-3.5 h-3.5" :class="{ 'animate-spin': isSyncing }" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+              d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+          </svg>
+          <span class="hidden sm:inline">{{ isSyncing ? '同期中...' : '同期' }}</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- トースト通知 -->
+  <div v-if="toast.show"
+    class="fixed top-16 right-4 z-50 max-w-xs px-4 py-2.5 rounded-xl shadow-lg text-sm font-medium text-white transition"
+    :class="toast.type === 'error' ? 'bg-rose-600' : (toast.type === 'warn' ? 'bg-amber-600' : 'bg-emerald-600')">
+    {{ toast.message }}
+  </div>
+
+  <!-- メインコンテンツ -->
+  <main class="max-w-5xl w-full mx-auto px-3 sm:px-4 pt-4 flex-1">
+
+    <!-- 初回未設定バナー -->
+    <div v-if="!isConfigured && activeTab !== 'settings'"
+      class="mb-4 p-4 rounded-2xl bg-sky-50 border border-sky-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div>
+        <h2 class="font-bold text-sky-900">初期設定が必要です</h2>
+        <p class="text-sm text-sky-800">GASのウェブアプリURLとトークンを設定すると、スプレッドシートの10年分データを読み込みます。</p>
+      </div>
+      <button @click="activeTab = 'settings'"
+        class="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-bold shrink-0">
+        設定画面を開く
+      </button>
+    </div>
+
+    <!-- ============================================================
+         タブ1：月次・クイック入力
+    ============================================================ -->
+    <section v-show="activeTab === 'monthly'" class="space-y-4">
+
+      <!-- 月選択バー -->
+      <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-3 flex items-center justify-between gap-2">
+        <button @click="shiftMonth(-1)" class="p-2 rounded-xl hover:bg-slate-100 text-slate-600 font-bold">◀</button>
+        <div class="flex items-center gap-2">
+          <input type="month" v-model="selectedYm"
+            class="font-bold text-base sm:text-lg bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 text-slate-800 focus:outline-none focus:ring-2 focus:ring-sky-500" />
+          <span class="text-xs px-2 py-1 rounded-lg bg-slate-100 text-slate-600 font-medium hidden sm:inline">
+            {{ calcHalfLabel(selectedYm) }}
+          </span>
+        </div>
+        <button @click="shiftMonth(1)" class="p-2 rounded-xl hover:bg-slate-100 text-slate-600 font-bold">▶</button>
+      </div>
+
+      <!-- 月次サマリーカード -->
+      <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-4">
+        <div class="flex items-center justify-between mb-3">
+          <div class="flex items-center gap-2">
+            <h2 class="font-bold text-slate-800">{{ selectedYm }} の収支</h2>
+            <span class="text-xs px-2 py-0.5 rounded-full font-semibold"
+              :class="currentMonthlyView.status === '確定' ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'">
+              {{ currentMonthlyView.status }}
+            </span>
+            <span v-if="currentMonthlyView.overtime !== ''" class="text-xs text-slate-500">
+              残業 {{ currentMonthlyView.overtime }}h
+            </span>
+          </div>
+          <button v-if="isAdmin" @click="openMonthlyModal"
+            class="text-xs font-semibold px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700">
+            給料・固定費を編集
+          </button>
+        </div>
+
+        <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+          <div class="p-3 rounded-xl bg-slate-50 border border-slate-100">
+            <div class="text-[11px] text-slate-500">給料(手取り)</div>
+            <div class="font-bold text-base sm:text-lg text-slate-800 mt-0.5">{{ fmtYen(currentMonthlyView.salary) }}</div>
+          </div>
+          <div class="p-3 rounded-xl bg-slate-50 border border-slate-100">
+            <div class="text-[11px] text-slate-500">月コスト</div>
+            <div class="font-bold text-base sm:text-lg text-slate-800 mt-0.5">{{ fmtYen(currentMonthlyView.cost) }}</div>
+          </div>
+          <div class="p-3 rounded-xl bg-sky-50 border border-sky-100">
+            <div class="text-[11px] text-sky-700">残金 (使える枠)</div>
+            <div class="font-bold text-base sm:text-lg text-sky-900 mt-0.5">{{ fmtYen(currentMonthlyView.rem) }}</div>
+          </div>
+          <div class="p-3 rounded-xl bg-emerald-50 border border-emerald-100">
+            <div class="text-[11px] text-emerald-700">10%貯金</div>
+            <div class="font-bold text-base sm:text-lg text-emerald-900 mt-0.5">{{ fmtYen(currentMonthlyView.sav10) }}</div>
+          </div>
+          <div class="p-3 rounded-xl bg-amber-50 border border-amber-100">
+            <div class="text-[11px] text-amber-800">変動支出計 ({{ currentMonthDetails.length }}件)</div>
+            <div class="font-bold text-base sm:text-lg text-amber-900 mt-0.5">{{ fmtYen(currentMonthlyView.itemsSum) }}</div>
+          </div>
+          <div class="p-3 rounded-xl border"
+            :class="currentMonthlyView.netRem < 0 ? 'bg-rose-50 border-rose-200' : 'bg-indigo-50 border-indigo-200'">
+            <div class="text-[11px]" :class="currentMonthlyView.netRem < 0 ? 'text-rose-700' : 'text-indigo-700'">純残金</div>
+            <div class="font-extrabold text-base sm:text-lg mt-0.5"
+              :class="currentMonthlyView.netRem < 0 ? 'text-rose-700' : 'text-indigo-900'">
+              {{ fmtSignedYen(currentMonthlyView.netRem) }}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- クイック入力フォーム（編集可モードのみ） -->
+      <div v-if="isAdmin" class="bg-white rounded-2xl shadow-sm border border-slate-200 p-4">
+        <div class="flex items-center justify-between mb-3">
+          <h3 class="font-bold text-slate-800 text-sm sm:text-base">
+            {{ form.isEdit ? '明細を編集' : 'クイック入力' }}
+          </h3>
+          <div class="flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg text-xs font-bold">
+            <button type="button" @click="form.isIncome = false"
+              class="px-2.5 py-1 rounded-md transition"
+              :class="!form.isIncome ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'">
+              支出 (＋)
+            </button>
+            <button type="button" @click="form.isIncome = true"
+              class="px-2.5 py-1 rounded-md transition"
+              :class="form.isIncome ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-500'">
+              補填・入金 (－)
+            </button>
+          </div>
+        </div>
+
+        <form @submit.prevent="submitDetail" class="space-y-3">
+          <div class="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+            <!-- 金額 -->
+            <div class="sm:col-span-3">
+              <label class="block text-[11px] font-semibold text-slate-500 mb-1">金額 (円)</label>
+              <input ref="amountInput" type="number" inputmode="numeric" v-model="form.amount" required placeholder="例: 3500"
+                class="w-full px-3 py-2 rounded-xl border border-slate-300 text-lg font-bold text-right focus:outline-none focus:ring-2 focus:ring-sky-500" />
+            </div>
+
+            <!-- 支払場所 -->
+            <div class="sm:col-span-4">
+              <label class="block text-[11px] font-semibold text-slate-500 mb-1">支払場所</label>
+              <input type="text" v-model="form.place" list="place-datalist" placeholder="Amazon, コストコ 等"
+                class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-sky-500" />
+              <datalist id="place-datalist">
+                <option v-for="p in master.places" :key="p" :value="p"></option>
+              </datalist>
+            </div>
+
+            <!-- 内容 -->
+            <div class="sm:col-span-5">
+              <label class="block text-[11px] font-semibold text-slate-500 mb-1">内容</label>
+              <input type="text" v-model="form.content" placeholder="食料品、日用品など"
+                class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-sky-500" />
+            </div>
+          </div>
+
+          <!-- よく使う支払場所チップ -->
+          <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+            <span class="text-[11px] text-slate-400 shrink-0">よく使う店:</span>
+            <button type="button" v-for="p in master.places.slice(0, 12)" :key="p" @click="selectQuickPlace(p)"
+              class="px-2.5 py-1 rounded-full text-xs border shrink-0 transition"
+              :class="form.place === p ? 'bg-sky-600 text-white border-sky-600 font-bold' : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'">
+              {{ p }}
+            </button>
+          </div>
+
+          <div class="grid grid-cols-2 sm:grid-cols-12 gap-2.5 items-end">
+            <!-- 支払方法 -->
+            <div class="col-span-2 sm:col-span-5">
+              <label class="block text-[11px] font-semibold text-slate-500 mb-1">支払方法</label>
+              <div class="grid grid-cols-4 gap-1">
+                <button type="button" v-for="pm in master.paymentMethods" :key="pm" @click="form.paymentMethod = pm"
+                  class="py-2 rounded-xl text-xs font-semibold border transition truncate px-1"
+                  :class="form.paymentMethod === pm ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'">
+                  {{ pm }}
+                </button>
+              </div>
+            </div>
+
+            <!-- カテゴリ -->
+            <div class="col-span-1 sm:col-span-3">
+              <label class="block text-[11px] font-semibold text-slate-500 mb-1">カテゴリ</label>
+              <select v-model="form.category"
+                class="w-full px-2.5 py-2 rounded-xl border border-slate-300 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-sky-500">
+                <option v-for="c in master.categories" :key="c" :value="c">{{ c }}</option>
+              </select>
+            </div>
+
+            <!-- 購入日 -->
+            <div class="col-span-1 sm:col-span-2">
+              <label class="block text-[11px] font-semibold text-slate-500 mb-1">購入日</label>
+              <input type="date" v-model="form.purchaseDate"
+                class="w-full px-2 py-2 rounded-xl border border-slate-300 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-sky-500" />
+            </div>
+
+            <!-- 計上年月 -->
+            <div class="col-span-2 sm:col-span-2">
+              <label class="block text-[11px] font-semibold text-slate-500 mb-1">計上月</label>
+              <input type="month" v-model="form.ym"
+                class="w-full px-2 py-2 rounded-xl border border-slate-300 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-sky-500" />
+            </div>
+          </div>
+
+          <div class="flex items-center justify-end gap-2 pt-1">
+            <button v-if="form.isEdit" type="button" @click="resetForm"
+              class="px-4 py-2 rounded-xl border border-slate-300 text-sm font-semibold text-slate-600 hover:bg-slate-50">
+              キャンセル
+            </button>
+            <button type="submit"
+              class="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 active:scale-[0.99] text-white font-bold text-sm shadow-sm transition">
+              {{ form.isEdit ? '更新する' : '登録する' }}
+            </button>
+          </div>
+        </form>
+      </div>
+
+      <!-- 明細一覧 -->
+      <div class="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+        <div class="p-3 sm:p-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <h3 class="font-bold text-slate-800 text-sm sm:text-base">
+            明細一覧 <span class="text-xs font-normal text-slate-500">({{ filteredMonthDetails.length }}件 / 合計 {{ fmtYen(filteredMonthSum) }})</span>
+          </h3>
+          <div class="flex items-center gap-2">
+            <input type="text" v-model="detailSearch" placeholder="店名・内容で検索..."
+              class="px-3 py-1.5 rounded-xl border border-slate-200 text-xs sm:text-sm w-full sm:w-44 focus:outline-none focus:ring-2 focus:ring-sky-500" />
+            <select v-model="detailCategoryFilter"
+              class="px-2.5 py-1.5 rounded-xl border border-slate-200 text-xs sm:text-sm bg-white">
+              <option value="">全カテゴリ</option>
+              <option v-for="c in master.categories" :key="c" :value="c">{{ c }}</option>
+            </select>
+          </div>
+        </div>
+
+        <div v-if="filteredMonthDetails.length === 0" class="p-8 text-center text-sm text-slate-400">
+          この月の明細はまだありません
+        </div>
+
+        <div v-else class="divide-y divide-slate-100">
+          <div v-for="item in filteredMonthDetails" :key="item.UUID"
+            class="px-3 sm:px-4 py-2.5 hover:bg-slate-50 flex items-center justify-between gap-3">
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <span class="font-bold text-sm text-slate-800 truncate">{{ item['支払場所'] || '(場所なし)' }}</span>
+                <span class="text-xs text-slate-600 truncate">{{ item['内容'] }}</span>
+                <span v-if="pendingDetailIds.has(item.UUID)"
+                  class="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-bold">未同期</span>
+              </div>
+              <div class="flex items-center gap-2 mt-0.5 text-[11px] text-slate-400 flex-wrap">
+                <span>購入: {{ item['購入日'] || '未記入' }}</span>
+                <span class="px-1.5 py-0.2 rounded bg-slate-100 text-slate-600">{{ item['カテゴリ'] || 'その他' }}</span>
+                <span v-if="item['支払方法']" class="px-1.5 py-0.2 rounded bg-sky-50 text-sky-700">{{ item['支払方法'] }}</span>
+              </div>
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+              <div class="font-bold text-sm sm:text-base text-right"
+                :class="Number(item['金額']) < 0 ? 'text-emerald-600' : 'text-slate-900'">
+                {{ fmtYen(item['金額']) }}
+              </div>
+              <div v-if="isAdmin" class="flex items-center gap-1">
+                <button @click="editDetail(item)" title="編集"
+                  class="p-1.5 rounded-lg text-slate-400 hover:text-sky-600 hover:bg-sky-50">✎</button>
+                <button @click="deleteDetail(item)" title="削除"
+                  class="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50">✕</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================
+         タブ2：半期決算・10年推移
+    ============================================================ -->
+    <section v-show="activeTab === 'trend'" class="space-y-4">
+      <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-4">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
+          <h2 class="font-bold text-slate-800">収支・残業の推移グラフ</h2>
+          <div class="flex items-center gap-1 bg-slate-100 p-1 rounded-xl text-xs font-bold self-start">
+            <button @click="trendMode = 'yearly'" class="px-3 py-1.5 rounded-lg transition"
+              :class="trendMode === 'yearly' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'">年次(10年)</button>
+            <button @click="trendMode = 'half'" class="px-3 py-1.5 rounded-lg transition"
+              :class="trendMode === 'half' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'">半期ごと</button>
+            <button @click="trendMode = 'recent24'" class="px-3 py-1.5 rounded-lg transition"
+              :class="trendMode === 'recent24' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'">直近24ヶ月</button>
+          </div>
+        </div>
+        <div class="h-72 sm:h-80 relative">
+          <canvas id="trendChart"></canvas>
+        </div>
+      </div>
+
+      <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-4">
+        <h3 class="font-bold text-slate-800 mb-3 text-sm sm:text-base">残業時間 vs 手取り給与の推移</h3>
+        <div class="h-64 relative">
+          <canvas id="overtimeChart"></canvas>
+        </div>
+      </div>
+
+      <!-- 半期決算一覧テーブル -->
+      <div class="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+        <div class="p-4 border-b border-slate-100">
+          <h3 class="font-bold text-slate-800">半期ごとの決算サマリー</h3>
+          <p class="text-xs text-slate-500 mt-0.5">ボーナス月（6月・12月）区切りの集計です。確定月のみ合算しています。</p>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-xs sm:text-sm text-right whitespace-nowrap">
+            <thead class="bg-slate-50 text-slate-500 border-b border-slate-200">
+              <tr>
+                <th class="py-2.5 px-3 text-left">半期</th>
+                <th class="py-2.5 px-3">月数</th>
+                <th class="py-2.5 px-3">平均残業</th>
+                <th class="py-2.5 px-3">手取り計</th>
+                <th class="py-2.5 px-3">月コスト計</th>
+                <th class="py-2.5 px-3">10%貯金計</th>
+                <th class="py-2.5 px-3">変動支出計</th>
+                <th class="py-2.5 px-3">純残金計</th>
+                <th class="py-2.5 px-3">決算(貯金+純残)</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100">
+              <tr v-for="h in halfYearSummaries" :key="h.half" class="hover:bg-slate-50">
+                <td class="py-2.5 px-3 text-left font-bold text-slate-800">{{ h.half }}</td>
+                <td class="py-2.5 px-3 text-slate-500">{{ h.months }}ヶ月</td>
+                <td class="py-2.5 px-3 text-slate-600">{{ h.avgOt }}h</td>
+                <td class="py-2.5 px-3 font-medium">{{ fmtYen(h.salary) }}</td>
+                <td class="py-2.5 px-3 text-slate-600">{{ fmtYen(h.cost) }}</td>
+                <td class="py-2.5 px-3 text-emerald-700 font-medium">{{ fmtYen(h.sav10) }}</td>
+                <td class="py-2.5 px-3 text-amber-800">{{ fmtYen(h.itemsSum) }}</td>
+                <td class="py-2.5 px-3 font-bold" :class="h.netRem < 0 ? 'text-rose-600' : 'text-indigo-700'">
+                  {{ fmtSignedYen(h.netRem) }}
+                </td>
+                <td class="py-2.5 px-3 font-extrabold" :class="h.settlement < 0 ? 'text-rose-600' : 'text-emerald-700'">
+                  {{ fmtSignedYen(h.settlement) }}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================
+         タブ3：傾向・比較分析
+    ============================================================ -->
+    <section v-show="activeTab === 'analytics'" class="space-y-4">
+      <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 class="font-bold text-slate-800">支出の傾向・ランキング分析</h2>
+          <p class="text-xs text-slate-500">補填・入金（マイナス金額）を除いた純粋な支出ベースで集計しています。</p>
+        </div>
+        <div class="flex items-center gap-2">
+          <select v-model="analyticsPeriod"
+            class="px-3 py-2 rounded-xl border border-slate-300 text-sm font-bold bg-slate-50">
+            <option value="ALL">全期間 (10年)</option>
+            <optgroup label="年別">
+              <option v-for="y in availableYears" :key="'y-'+y" :value="'Y:'+y">{{ y }}年</option>
+            </optgroup>
+            <optgroup label="半期別">
+              <option v-for="h in availableHalves" :key="'h-'+h" :value="'H:'+h">{{ h }}</option>
+            </optgroup>
+          </select>
+        </div>
+      </div>
+
+      <!-- サマリーKPI -->
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+          <div class="text-xs text-slate-500">対象期間の総支出</div>
+          <div class="text-lg sm:text-xl font-extrabold text-slate-900 mt-1">{{ fmtYen(analyticsStats.totalSpend) }}</div>
+        </div>
+        <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+          <div class="text-xs text-slate-500">補填・入金計</div>
+          <div class="text-lg sm:text-xl font-extrabold text-emerald-600 mt-1">{{ fmtYen(analyticsStats.totalRefund) }}</div>
+        </div>
+        <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+          <div class="text-xs text-slate-500">支出件数</div>
+          <div class="text-lg sm:text-xl font-extrabold text-slate-800 mt-1">{{ analyticsStats.count.toLocaleString() }}件</div>
+        </div>
+        <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+          <div class="text-xs text-slate-500">1件あたり平均</div>
+          <div class="text-lg sm:text-xl font-extrabold text-sky-700 mt-1">{{ fmtYen(analyticsStats.avgPerItem) }}</div>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <!-- カテゴリ別グラフ -->
+        <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-4">
+          <h3 class="font-bold text-slate-800 mb-3 text-sm sm:text-base">カテゴリ別支出割合</h3>
+          <div class="h-64 relative">
+            <canvas id="categoryChart"></canvas>
+          </div>
+          <div class="mt-4 divide-y divide-slate-100 text-xs sm:text-sm max-h-56 overflow-y-auto">
+            <div v-for="c in analyticsStats.byCategory" :key="c.name" class="py-1.5 flex items-center justify-between">
+              <span class="font-medium text-slate-700">{{ c.name }} <span class="text-slate-400">({{ c.count }}件)</span></span>
+              <span class="font-bold text-slate-900">{{ fmtYen(c.sum) }} <span class="text-xs font-normal text-slate-400">({{ c.pct }}%)</span></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 支払場所トップ10 -->
+        <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-4">
+          <h3 class="font-bold text-slate-800 mb-3 text-sm sm:text-base">支払場所トップ10（金額順）</h3>
+          <div class="h-64 relative">
+            <canvas id="placeChart"></canvas>
+          </div>
+          <div class="mt-4 pt-3 border-t border-slate-100">
+            <h4 class="font-bold text-slate-700 text-xs mb-2">支払方法の内訳</h4>
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div v-for="pm in analyticsStats.byPayMethod" :key="pm.name"
+                class="p-2 rounded-xl bg-slate-50 border border-slate-100">
+                <div class="text-[11px] text-slate-500 truncate">{{ pm.name }}</div>
+                <div class="font-bold text-xs sm:text-sm text-slate-800">{{ fmtYen(pm.sum) }}</div>
+                <div class="text-[10px] text-slate-400">{{ pm.pct }}% ({{ pm.count }}件)</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================
+         タブ4：設定・同期・共有
+    ============================================================ -->
+    <section v-show="activeTab === 'settings'" class="space-y-4 max-w-2xl mx-auto">
+      <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 sm:p-5 space-y-4">
+        <h2 class="font-bold text-slate-800 text-base">接続設定（GAS バックエンド）</h2>
+        <div>
+          <label class="block text-xs font-semibold text-slate-600 mb-1">GAS ウェブアプリURL</label>
+          <input type="url" v-model="configForm.apiUrl" placeholder="https://script.google.com/macros/s/.../exec"
+            class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-sky-500" />
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-600 mb-1">認証トークン（編集用 または 閲覧専用）</label>
+          <input type="password" v-model="configForm.token" placeholder="設定したトークンを入力"
+            class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-sky-500" />
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <button @click="saveConfigAndSync" :disabled="isSyncing"
+            class="px-5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold text-sm">
+            保存してデータ同期
+          </button>
+          <button @click="syncNow(true)" :disabled="isSyncing || !isConfigured"
+            class="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-sm">
+            全件再取得（フル同期）
+          </button>
+        </div>
+        <div class="text-xs text-slate-500 space-y-1 pt-2 border-t border-slate-100">
+          <div>権限モード: <strong class="text-slate-800">{{ role === 'admin' ? '管理者（編集可）' : (role === 'viewer' ? '閲覧専用' : '未認証') }}</strong></div>
+          <div>最終同期日時: <strong class="text-slate-800">{{ lastSyncTime || '未同期' }}</strong></div>
+          <div>端末内キャッシュ: <strong class="text-slate-800">月次 {{ monthlies.length }}ヶ月 / 明細 {{ activeDetailsCount }}件</strong></div>
+        </div>
+      </div>
+
+      <!-- 奥様用かんたん閲覧リンク生成（管理者のみ表示） -->
+      <div v-if="isAdmin" class="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 sm:p-5 space-y-3">
+        <h3 class="font-bold text-slate-800 text-sm sm:text-base">奥様用「閲覧専用」かんたん設定リンク</h3>
+        <p class="text-xs text-slate-500">
+          閲覧専用トークン（例: SATOMI）を入力してリンクをコピーし、LINE等で共有すると、開くだけで自動的に閲覧専用モードで接続されます。
+        </p>
+        <div class="flex gap-2">
+          <input type="text" v-model="viewerTokenInput" placeholder="閲覧専用トークンを入力"
+            class="flex-1 px-3 py-2 rounded-xl border border-slate-300 text-sm" />
+          <button @click="copyViewerShareUrl"
+            class="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-bold text-xs sm:text-sm shrink-0">
+            URLコピー
+          </button>
+        </div>
+      </div>
+
+      <!-- 未同期キューの確認 -->
+      <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 sm:p-5 space-y-3">
+        <div class="flex items-center justify-between">
+          <h3 class="font-bold text-slate-800 text-sm sm:text-base">未送信キュー (オフライン保護)</h3>
+          <span class="text-xs font-bold px-2.5 py-0.5 rounded-full"
+            :class="pendingCount > 0 ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-700'">
+            {{ pendingCount }}件
+          </span>
+        </div>
+        <p class="text-xs text-slate-500">
+          オフライン時に入力・編集したデータはここに安全に保管され、オンライン復帰時に重複なくスプレッドシートへ送信されます。
+        </p>
+        <div v-if="pendingCount > 0" class="space-y-1.5 text-xs bg-amber-50 p-3 rounded-xl border border-amber-200">
+          <div v-for="d in outboxDetails" :key="d.UUID" class="flex justify-between">
+            <span>[明細] {{ d['計上年月'] }} {{ d['支払場所'] }} {{ d['内容'] }} {{ d['削除フラグ'] ? '(削除)' : '' }}</span>
+            <span class="font-bold">{{ fmtYen(d['金額']) }}</span>
+          </div>
+          <div v-for="m in outboxMonthlies" :key="m['年月']" class="flex justify-between">
+            <span>[月次] {{ m['年月'] }} 給料・コスト更新</span>
+            <span class="font-bold">{{ fmtYen(m['給料_手取り']) }}</span>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- スマホ用ボトムナビ -->
+  <nav class="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 safe-bottom shadow-[0_-2px_10px_rgba(0,0,0,0.05)]">
+    <div class="grid grid-cols-4 h-16">
+      <button v-for="t in tabs" :key="t.id" @click="activeTab = t.id"
+        class="flex flex-col items-center justify-center gap-0.5 text-[11px] font-bold transition"
+        :class="activeTab === t.id ? 'text-sky-600' : 'text-slate-400'">
+        <span class="text-lg leading-none">{{ t.icon }}</span>
+        <span>{{ t.shortLabel }}</span>
+      </button>
+    </div>
+  </nav>
+
+  <!-- 月次サマリー編集モーダル -->
+  <div v-if="monthlyModal.open" class="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl max-w-md w-full p-5 shadow-xl space-y-4">
+      <div class="flex items-center justify-between">
+        <h3 class="font-bold text-slate-800">{{ selectedYm }} の給料・月コスト編集</h3>
+        <button @click="monthlyModal.open = false" class="text-slate-400 hover:text-slate-600 font-bold">✕</button>
+      </div>
+      <div class="space-y-3">
+        <div>
+          <label class="block text-xs font-semibold text-slate-600 mb-1">給料金額 (手取り・円)</label>
+          <input type="number" inputmode="numeric" v-model="monthlyModal.salary" placeholder="例: 380000"
+            class="w-full px-3 py-2 rounded-xl border border-slate-300 font-bold text-right" />
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-600 mb-1">月コスト (固定費枠・円)</label>
+          <input type="number" inputmode="numeric" v-model="monthlyModal.cost" placeholder="例: 284949"
+            class="w-full px-3 py-2 rounded-xl border border-slate-300 font-bold text-right" />
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-600 mb-1">残業時間 (時間)</label>
+          <input type="number" step="0.01" inputmode="decimal" v-model="monthlyModal.overtime" placeholder="例: 42.5"
+            class="w-full px-3 py-2 rounded-xl border border-slate-300 font-bold text-right" />
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-600 mb-1">メモ</label>
+          <input type="text" v-model="monthlyModal.memo" placeholder="ボーナス調整など"
+            class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm" />
+        </div>
+      </div>
+      <div class="flex justify-end gap-2 pt-2">
+        <button @click="monthlyModal.open = false" class="px-4 py-2 rounded-xl border border-slate-300 text-sm font-semibold">キャンセル</button>
+        <button @click="saveMonthlySummary" class="px-5 py-2 rounded-xl bg-sky-600 text-white text-sm font-bold">保存する</button>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<script>
+/* ============================================================================
+ * IndexedDB ローカルストレージ管理（オフラインファースト）
+ * ========================================================================== */
+const DB_NAME = 'KakeiboPWA_DB';
+const DB_VERSION = 1;
+
+function openDB() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = (e) => {
+      const db = e.target.result;
+      if (!db.objectStoreNames.contains('monthlies')) db.createObjectStore('monthlies', { keyPath: '年月' });
+      if (!db.objectStoreNames.contains('details')) db.createObjectStore('details', { keyPath: 'UUID' });
+      if (!db.objectStoreNames.contains('outbox_details')) db.createObjectStore('outbox_details', { keyPath: 'UUID' });
+      if (!db.objectStoreNames.contains('outbox_monthlies')) db.createObjectStore('outbox_monthlies', { keyPath: '年月' });
+      if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta', { keyPath: 'key' });
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function dbGetAll(storeName) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, 'readonly');
+    const req = tx.objectStore(storeName).getAll();
+    req.onsuccess = () => resolve(req.result || []);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function dbPutMany(storeName, items) {
+  if (!items || items.length === 0) return;
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, 'readwrite');
+    const store = tx.objectStore(storeName);
+    items.forEach(item => store.put(item));
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+async function dbDeleteKeys(storeName, keys) {
+  if (!keys || keys.length === 0) return;
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, 'readwrite');
+    const store = tx.objectStore(storeName);
+    keys.forEach(k => store.delete(k));
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+async function dbClear(storeName) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, 'readwrite');
+    tx.objectStore(storeName).clear();
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+async function dbGetMeta(key) {
+  const db = await openDB();
+  return new Promise((resolve) => {
+    const tx = db.transaction('meta', 'readonly');
+    const req = tx.objectStore('meta').get(key);
+    req.onsuccess = () => resolve(req.result ? req.result.value : null);
+    req.onerror = () => resolve(null);
+  });
+}
+
+async function dbSetMeta(key, value) {
+  await dbPutMany('meta', [{ key, value }]);
+}
+
+function generateUUID() {
+  if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+  return 'uid-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+}
+
+function getTodayStr() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function getCurrentYm() {
+  return getTodayStr().slice(0, 7);
+}
+
+/* ============================================================================
+ * Vue 3 アプリ本体
+ * ========================================================================== */
+const { createApp, ref, reactive, computed, watch, onMounted, nextTick } = Vue;
+
+createApp({
+  setup() {
+    const tabs = [
+      { id: 'monthly', label: '月次・入力', shortLabel: '月次', icon: '📝' },
+      { id: 'trend', label: '半期・推移', shortLabel: '推移', icon: '📈' },
+      { id: 'analytics', label: '傾向・比較', shortLabel: '分析', icon: '📊' },
+      { id: 'settings', label: '設定・同期', shortLabel: '設定', icon: '⚙️' },
+    ];
+
+    const activeTab = ref('monthly');
+    const isOnline = ref(navigator.onLine);
+    const isSyncing = ref(false);
+    const role = ref(localStorage.getItem('kakeibo_role') || '');
+    const lastSyncTime = ref(localStorage.getItem('kakeibo_last_sync') || '');
+
+    const configForm = reactive({
+      apiUrl: localStorage.getItem('kakeibo_api_url') || '',
+      token: localStorage.getItem('kakeibo_token') || '',
+    });
+    const viewerTokenInput = ref('');
+
+    const isConfigured = computed(() => Boolean(configForm.apiUrl && configForm.token));
+    const isAdmin = computed(() => role.value === 'admin');
+
+    const monthlies = ref([]);
+    const details = ref([]);
+    const outboxDetails = ref([]);
+    const outboxMonthlies = ref([]);
+    const master = ref({
+      places: ['Amazon', 'マルエツ', 'マクドナルド', 'ユニクロ', 'ガソリンスタンド', 'コストコ', 'マツキヨ', 'セブンイレブン', 'イオン', 'クリエイト', 'GU', 'ヨドバシ'],
+      paymentMethods: ['d払い', 'dカード', '現金', 'その他'],
+      categories: ['食費', '外食・カフェ', '日用品・家電', '子ども・教育', '衣類・美容', '医療・薬', '車・交通', '娯楽・交際', '精算・立替', '仕事関連', 'ペット', '補填・入金', 'その他'],
+    });
+
+    const selectedYm = ref(getCurrentYm());
+    const detailSearch = ref('');
+    const detailCategoryFilter = ref('');
+    const trendMode = ref('yearly');
+    const analyticsPeriod = ref('ALL');
+
+    const toast = reactive({ show: false, message: '', type: 'success' });
+    let toastTimer = null;
+    function showToast(message, type = 'success') {
+      toast.message = message;
+      toast.type = type;
+      toast.show = true;
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { toast.show = false; }, 3200);
+    }
+
+    // クイック入力フォーム
+    const amountInput = ref(null);
+    const form = reactive({
+      isEdit: false,
+      uuid: '',
+      isIncome: false,
+      amount: '',
+      place: '',
+      content: '',
+      paymentMethod: 'd払い',
+      category: '食費',
+      purchaseDate: getTodayStr(),
+      ym: getCurrentYm(),
+    });
+
+    watch(selectedYm, (nv) => {
+      if (!form.isEdit) form.ym = nv;
+    });
+
+    const monthlyModal = reactive({
+      open: false,
+      salary: '',
+      cost: '',
+      overtime: '',
+      memo: '',
+    });
+
+    const pendingCount = computed(() => outboxDetails.value.length + outboxMonthlies.value.length);
+    const pendingDetailIds = computed(() => new Set(outboxDetails.value.map(d => d.UUID)));
+    const activeDetails = computed(() => details.value.filter(d => Number(d['削除フラグ'] || 0) !== 1));
+    const activeDetailsCount = computed(() => activeDetails.value.length);
+
+    /* ---------- フォーマット系 ---------- */
+    function fmtYen(v) {
+      if (v === '' || v === null || v === undefined || isNaN(Number(v))) return '—';
+      return '¥' + Math.round(Number(v)).toLocaleString();
+    }
+    function fmtSignedYen(v) {
+      if (v === '' || v === null || v === undefined || isNaN(Number(v))) return '—';
+      const n = Math.round(Number(v));
+      return (n > 0 ? '+¥' : (n < 0 ? '-¥' : '¥')) + Math.abs(n).toLocaleString();
+    }
+    function calcHalfLabel(ym) {
+      const m = String(ym || '').match(/^(\d{4})-(\d{2})$/);
+      if (!m) return '';
+      return `${m[1]}年${Number(m[2]) <= 6 ? '上期' : '下期'}`;
+    }
+
+    function shiftMonth(delta) {
+      const [y, m] = selectedYm.value.split('-').map(Number);
+      const d = new Date(y, m - 1 + delta, 1);
+      selectedYm.value = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    }
+
+    /* ---------- 月次ビュー計算 ---------- */
+    const currentMonthDetails = computed(() => {
+      return activeDetails.value
+        .filter(d => d['計上年月'] === selectedYm.value)
+        .sort((a, b) => String(b['購入日'] || '').localeCompare(String(a['購入日'] || '')) || String(b['更新日時'] || '').localeCompare(String(a['更新日時'] || '')));
+    });
+
+    const filteredMonthDetails = computed(() => {
+      const q = detailSearch.value.trim().toLowerCase();
+      const cat = detailCategoryFilter.value;
+      return currentMonthDetails.value.filter(d => {
+        if (cat && (d['カテゴリ'] || 'その他') !== cat) return false;
+        if (q) {
+          const hay = `${d['支払場所'] || ''} ${d['内容'] || ''} ${d['支払方法'] || ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+    });
+
+    const filteredMonthSum = computed(() =>
+      filteredMonthDetails.value.reduce((acc, d) => acc + (Number(d['金額']) || 0), 0)
+    );
+
+    const currentMonthlyView = computed(() => {
+      const row = monthlies.value.find(m => m['年月'] === selectedYm.value);
+      const itemsSum = currentMonthDetails.value.reduce((acc, d) => acc + (Number(d['金額']) || 0), 0);
+      const salary = (row && row['給料_手取り'] !== '' && row['給料_手取り'] !== null) ? Number(row['給料_手取り']) : '';
+      const cost = (row && row['月コスト'] !== '' && row['月コスト'] !== null) ? Number(row['月コスト']) : '';
+      const overtime = (row && row['残業時間'] !== '' && row['残業時間'] !== null) ? row['残業時間'] : '';
+      const status = salary !== '' ? '確定' : '未確定';
+      let rem = '';
+      let sav10 = 0;
+      let netRem = '';
+      if (salary !== '') {
+        rem = salary - (cost === '' ? 0 : cost);
+        sav10 = rem > 0 ? Math.round(rem * 10) / 100 : 0;
+        netRem = rem - itemsSum;
+      }
+      return { salary, cost, overtime, status, rem, sav10, itemsSum, netRem, memo: row ? (row['メモ'] || '') : '' };
+    });
+
+    /* ---------- クイック入力・編集・削除 ---------- */
+    function selectQuickPlace(place) {
+      form.place = place;
+      // よく使う店に応じたカテゴリ・支払方法の自動補助
+      if (['マルエツ', 'コストコ', 'エイビイ', '業務スーパー', 'ロピア', 'イオン'].includes(place)) {
+        form.category = '食費';
+      } else if (['マクドナルド', 'スシロー', 'サイゼリヤ', 'しゃぶ葉'].includes(place)) {
+        form.category = '外食・カフェ';
+      } else if (['ユニクロ', 'GU'].includes(place)) {
+        form.category = '衣類・美容';
+      } else if (['ガソリンスタンド'].includes(place)) {
+        form.category = '車・交通';
+      }
+      if (['コストコ'].includes(place)) form.paymentMethod = 'dカード';
+    }
+
+    function resetForm() {
+      form.isEdit = false;
+      form.uuid = '';
+      form.isIncome = false;
+      form.amount = '';
+      form.place = '';
+      form.content = '';
+      form.ym = selectedYm.value;
+    }
+
+    async function submitDetail() {
+      if (!isAdmin.value) return;
+      const rawAmt = Number(form.amount);
+      if (isNaN(rawAmt) || rawAmt === 0) {
+        showToast('金額を入力してください', 'warn');
+        return;
+      }
+      const signedAmt = form.isIncome ? -Math.abs(Math.round(rawAmt)) : Math.abs(Math.round(rawAmt));
+      const nowIso = new Date().toISOString();
+      const record = {
+        UUID: form.isEdit ? form.uuid : generateUUID(),
+        '計上年月': form.ym || selectedYm.value,
+        '購入日': form.purchaseDate || getTodayStr(),
+        '金額': signedAmt,
+        '支払場所': form.place.trim(),
+        '内容': form.content.trim(),
+        '支払方法': form.paymentMethod,
+        'カテゴリ': form.isIncome ? '補填・入金' : (form.category || 'その他'),
+        '削除フラグ': 0,
+        '更新日時': nowIso,
+      };
+
+      // 1. ローカルDB＆Outboxへ即座に保存（オフラインでも安全）
+      await dbPutMany('details', [record]);
+      await dbPutMany('outbox_details', [record]);
+
+      // 2. 画面ステートへ即時反映
+      const idx = details.value.findIndex(d => d.UUID === record.UUID);
+      if (idx >= 0) details.value.splice(idx, 1, record);
+      else details.value.push(record);
+
+      const oIdx = outboxDetails.value.findIndex(d => d.UUID === record.UUID);
+      if (oIdx >= 0) outboxDetails.value.splice(oIdx, 1, record);
+      else outboxDetails.value.push(record);
+
+      const wasEdit = form.isEdit;
+      resetForm();
+      showToast(wasEdit ? '明細を更新しました' : '明細を登録しました');
+
+      if (isOnline.value && isConfigured.value) {
+        syncNow(false);
+      }
+    }
+
+    function editDetail(item) {
+      form.isEdit = true;
+      form.uuid = item.UUID;
+      const amt = Number(item['金額']) || 0;
+      form.isIncome = amt < 0;
+      form.amount = Math.abs(amt);
+      form.place = item['支払場所'] || '';
+      form.content = item['内容'] || '';
+      form.paymentMethod = item['支払方法'] || 'd払い';
+      form.category = item['カテゴリ'] || 'その他';
+      form.purchaseDate = item['購入日'] || getTodayStr();
+      form.ym = item['計上年月'] || selectedYm.value;
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    async function deleteDetail(item) {
+      if (!isAdmin.value) return;
+      if (!confirm(`「${item['支払場所'] || ''} ${item['内容'] || ''} (${fmtYen(item['金額'])})」を削除しますか？`)) return;
+      const deletedRecord = {
+        ...item,
+        '削除フラグ': 1,
+        '更新日時': new Date().toISOString(),
+      };
+      await dbPutMany('details', [deletedRecord]);
+      await dbPutMany('outbox_details', [deletedRecord]);
+
+      const idx = details.value.findIndex(d => d.UUID === deletedRecord.UUID);
+      if (idx >= 0) details.value.splice(idx, 1, deletedRecord);
+      const oIdx = outboxDetails.value.findIndex(d => d.UUID === deletedRecord.UUID);
+      if (oIdx >= 0) outboxDetails.value.splice(oIdx, 1, deletedRecord);
+      else outboxDetails.value.push(deletedRecord);
+
+      showToast('明細を削除しました');
+      if (isOnline.value && isConfigured.value) syncNow(false);
+    }
+
+    function openMonthlyModal() {
+      const v = currentMonthlyView.value;
+      // 前月の月コストをデフォルト補完
+      let defaultCost = v.cost;
+      if (defaultCost === '') {
+        const sorted = [...monthlies.value].filter(m => m['月コスト'] !== '').sort((a, b) => b['年月'].localeCompare(a['年月']));
+        if (sorted.length > 0) defaultCost = sorted[0]['月コスト'];
+      }
+      monthlyModal.salary = v.salary;
+      monthlyModal.cost = defaultCost;
+      monthlyModal.overtime = v.overtime;
+      monthlyModal.memo = v.memo;
+      monthlyModal.open = true;
+    }
+
+    async function saveMonthlySummary() {
+      if (!isAdmin.value) return;
+      const nowIso = new Date().toISOString();
+      const salary = monthlyModal.salary === '' ? '' : Math.round(Number(monthlyModal.salary));
+      const cost = monthlyModal.cost === '' ? '' : Math.round(Number(monthlyModal.cost));
+      const overtime = monthlyModal.overtime === '' ? '' : Number(monthlyModal.overtime);
+      const itemsSum = currentMonthDetails.value.reduce((acc, d) => acc + (Number(d['金額']) || 0), 0);
+      const rem = salary !== '' ? salary - (cost === '' ? 0 : cost) : '';
+      const sav10 = (rem !== '' && rem > 0) ? Math.round(rem * 10) / 100 : 0;
+      const netRem = rem !== '' ? rem - itemsSum : '';
+
+      const record = {
+        '年月': selectedYm.value,
+        '半期': calcHalfLabel(selectedYm.value),
+        '残業時間': overtime,
+        '給料_手取り': salary,
+        '月コスト': cost,
+        '残金': rem,
+        '10pct貯金': sav10,
+        '変動支出計': itemsSum,
+        '純残金_原本': netRem,
+        'ステータス': salary !== '' ? '確定' : '未確定',
+        'メモ': monthlyModal.memo || '',
+        '更新日時': nowIso,
+      };
+
+      await dbPutMany('monthlies', [record]);
+      await dbPutMany('outbox_monthlies', [record]);
+
+      const idx = monthlies.value.findIndex(m => m['年月'] === record['年月']);
+      if (idx >= 0) monthlies.value.splice(idx, 1, record);
+      else monthlies.value.push(record);
+
+      const oIdx = outboxMonthlies.value.findIndex(m => m['年月'] === record['年月']);
+      if (oIdx >= 0) outboxMonthlies.value.splice(oIdx, 1, record);
+      else outboxMonthlies.value.push(record);
+
+      monthlyModal.open = false;
+      showToast(`${selectedYm.value} の月次データを保存しました`);
+      if (isOnline.value && isConfigured.value) syncNow(false);
+    }
+
+    /* ---------- 同期エンジン（GAS API連携） ---------- */
+    async function syncNow(fullSync = false) {
+      if (!isConfigured.value) return;
+      if (!navigator.onLine) {
+        showToast('オフラインのため端末内に保持しています', 'warn');
+        return;
+      }
+      if (isSyncing.value) return;
+      isSyncing.value = true;
+
+      try {
+        const apiUrl = configForm.apiUrl.trim();
+        const token = configForm.token.trim();
+        let data = null;
+
+        // 未送信キューがある場合は POST(push) で一括送信＋差分取得
+        if (outboxDetails.value.length > 0 || outboxMonthlies.value.length > 0) {
+          const payload = {
+            action: 'push',
+            token,
+            details: outboxDetails.value,
+            monthlies: outboxMonthlies.value,
+            returnSync: true,
+            since: fullSync ? '' : (lastSyncTime.value || ''),
+          };
+          const res = await fetch(apiUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify(payload),
+          });
+          data = await res.json();
+          if (!data.ok) throw new Error(data.message || data.error);
+
+          // サーバー適用済みIDをOutboxから削除
+          if (Array.isArray(data.appliedDetailIds) && data.appliedDetailIds.length > 0) {
+            await dbDeleteKeys('outbox_details', data.appliedDetailIds);
+            const doneSet = new Set(data.appliedDetailIds);
+            outboxDetails.value = outboxDetails.value.filter(d => !doneSet.has(d.UUID));
+          }
+          if (Array.isArray(data.appliedMonthlyYms) && data.appliedMonthlyYms.length > 0) {
+            await dbDeleteKeys('outbox_monthlies', data.appliedMonthlyYms);
+            const doneSet = new Set(data.appliedMonthlyYms);
+            outboxMonthlies.value = outboxMonthlies.value.filter(m => !doneSet.has(m['年月']));
+          }
+        } else {
+          // 未送信がない場合は GET(sync) で取得
+          const sinceParam = fullSync ? '' : encodeURIComponent(lastSyncTime.value || '');
+          const url = `${apiUrl}?action=sync&token=${encodeURIComponent(token)}&since=${sinceParam}`;
+          const res = await fetch(url);
+          data = await res.json();
+          if (!data.ok) throw new Error(data.message || data.error);
+        }
+
+        // 権限ロール更新
+        if (data.role) {
+          role.value = data.role;
+          localStorage.setItem('kakeibo_role', data.role);
+        }
+
+        // フル同期時はローカルストアを一旦クリアして最新原本と完全一致させる
+        if (fullSync && !data.isDelta) {
+          await dbClear('monthlies');
+          await dbClear('details');
+        }
+
+        if (Array.isArray(data.monthlies) && data.monthlies.length > 0) {
+          await dbPutMany('monthlies', data.monthlies);
+        }
+        if (Array.isArray(data.details) && data.details.length > 0) {
+          await dbPutMany('details', data.details);
+        }
+        if (data.master) {
+          master.value = data.master;
+          await dbSetMeta('master', data.master);
+        }
+
+        if (data.serverTime) {
+          lastSyncTime.value = data.serverTime;
+          localStorage.setItem('kakeibo_last_sync', data.serverTime);
+        }
+
+        // IndexedDBから画面ステートを再ロード（Outbox未送信分があればローカル優先で上書き）
+        await loadFromLocalDB();
+        showToast(fullSync ? '全件同期が完了しました' : '同期が完了しました');
+      } catch (err) {
+        console.error(err);
+        showToast('同期エラー: ' + err.message, 'error');
+      } finally {
+        isSyncing.value = false;
+      }
+    }
+
+    async function loadFromLocalDB() {
+      const [mList, dList, omList, odList, savedMaster] = await Promise.all([
+        dbGetAll('monthlies'),
+        dbGetAll('details'),
+        dbGetAll('outbox_monthlies'),
+        dbGetAll('outbox_details'),
+        dbGetMeta('master'),
+      ]);
+      monthlies.value = mList;
+      details.value = dList;
+      outboxMonthlies.value = omList;
+      outboxDetails.value = odList;
+      if (savedMaster) master.value = savedMaster;
+    }
+
+    async function saveConfigAndSync() {
+      localStorage.setItem('kakeibo_api_url', configForm.apiUrl.trim());
+      localStorage.setItem('kakeibo_token', configForm.token.trim());
+      await syncNow(true);
+    }
+
+    function copyViewerShareUrl() {
+      if (!configForm.apiUrl || !viewerTokenInput.value.trim()) {
+        showToast('閲覧専用トークンを入力してください', 'warn');
+        return;
+      }
+      const base = window.location.origin + window.location.pathname;
+      const shareUrl = `${base}?api=${encodeURIComponent(configForm.apiUrl.trim())}&token=${encodeURIComponent(viewerTokenInput.value.trim())}`;
+      navigator.clipboard.writeText(shareUrl).then(() => {
+        showToast('奥様用の閲覧専用URLをコピーしました');
+      }).catch(() => {
+        prompt('下のURLをコピーして共有してください:', shareUrl);
+      });
+    }
+
+    /* ---------- 半期決算・年次集計 ---------- */
+    const monthlyComputedList = computed(() => {
+      // 明細から各月の支出合計をマップ化
+      const sumMap = {};
+      activeDetails.value.forEach(d => {
+        const ym = d['計上年月'];
+        sumMap[ym] = (sumMap[ym] || 0) + (Number(d['金額']) || 0);
+      });
+      return [...monthlies.value]
+        .sort((a, b) => String(a['年月']).localeCompare(String(b['年月'])))
+        .map(m => {
+          const ym = m['年月'];
+          const salary = m['給料_手取り'] === '' || m['給料_手取り'] === null ? null : Number(m['給料_手取り']);
+          const cost = m['月コスト'] === '' || m['月コスト'] === null ? 0 : Number(m['月コスト']);
+          const ot = m['残業時間'] === '' || m['残業時間'] === null ? null : Number(m['残業時間']);
+          const itemsSum = sumMap[ym] || 0;
+          const rem = salary !== null ? salary - cost : null;
+          const sav10 = m['10pct貯金'] !== '' && m['10pct貯金'] !== null ? Number(m['10pct貯金']) : (rem && rem > 0 ? Math.round(rem * 10) / 100 : 0);
+          // 原本に純残金がある過去横型データは原本尊重、縦型/新規は計算値
+          const netRem = (m['メモ'] === '横型原本移行' && m['純残金_原本'] !== '' && m['純残金_原本'] !== null)
+            ? Number(m['純残金_原本'])
+            : (rem !== null ? rem - itemsSum : null);
+          return {
+            ym, year: ym.slice(0, 4), half: m['半期'] || calcHalfLabel(ym),
+            salary, cost, ot, itemsSum, rem, sav10, netRem,
+            isConfirmed: salary !== null,
+          };
+        });
+    });
+
+    const halfYearSummaries = computed(() => {
+      const map = new Map();
+      monthlyComputedList.value.filter(m => m.isConfirmed).forEach(m => {
+        if (!map.has(m.half)) {
+          map.set(m.half, { half: m.half, months: 0, otSum: 0, otCnt: 0, salary: 0, cost: 0, sav10: 0, itemsSum: 0, netRem: 0 });
+        }
+        const g = map.get(m.half);
+        g.months += 1;
+        if (m.ot !== null) { g.otSum += m.ot; g.otCnt += 1; }
+        g.salary += m.salary || 0;
+        g.cost += m.cost || 0;
+        g.sav10 += m.sav10 || 0;
+        g.itemsSum += m.itemsSum || 0;
+        g.netRem += m.netRem || 0;
+      });
+      return Array.from(map.values()).reverse().map(g => ({
+        ...g,
+        avgOt: g.otCnt ? (g.otSum / g.otCnt).toFixed(1) : '—',
+        settlement: Math.round(g.sav10 + g.netRem),
+      }));
+    });
+
+    const availableYears = computed(() => {
+      const s = new Set(monthlyComputedList.value.map(m => m.year));
+      return Array.from(s).sort().reverse();
+    });
+    const availableHalves = computed(() => halfYearSummaries.value.map(h => h.half));
+
+    /* ---------- 傾向・比較分析 ---------- */
+    const analyticsStats = computed(() => {
+      const p = analyticsPeriod.value;
+      const target = activeDetails.value.filter(d => {
+        const ym = String(d['計上年月'] || '');
+        if (p === 'ALL') return true;
+        if (p.startsWith('Y:')) return ym.startsWith(p.slice(2));
+        if (p.startsWith('H:')) return calcHalfLabel(ym) === p.slice(2);
+        return true;
+      });
+
+      let totalSpend = 0;
+      let totalRefund = 0;
+      let spendCount = 0;
+      const catMap = {};
+      const placeMap = {};
+      const pmMap = {};
+
+      target.forEach(d => {
+        const amt = Number(d['金額']) || 0;
+        if (amt < 0) {
+          totalRefund += Math.abs(amt);
+          return;
+        }
+        totalSpend += amt;
+        spendCount += 1;
+
+        const cat = d['カテゴリ'] || 'その他';
+        if (!catMap[cat]) catMap[cat] = { name: cat, sum: 0, count: 0 };
+        catMap[cat].sum += amt;
+        catMap[cat].count += 1;
+
+        const place = d['支払場所'] || '(未記入)';
+        if (!placeMap[place]) placeMap[place] = { name: place, sum: 0, count: 0 };
+        placeMap[place].sum += amt;
+        placeMap[place].count += 1;
+
+        const pm = d['支払方法'] || '未記入';
+        if (!pmMap[pm]) pmMap[pm] = { name: pm, sum: 0, count: 0 };
+        pmMap[pm].sum += amt;
+        pmMap[pm].count += 1;
+      });
+
+      const byCategory = Object.values(catMap).sort((a, b) => b.sum - a.sum).map(x => ({
+        ...x, pct: totalSpend ? ((x.sum / totalSpend) * 100).toFixed(1) : '0.0'
+      }));
+      const topPlaces = Object.values(placeMap).filter(x => x.name !== '(未記入)').sort((a, b) => b.sum - a.sum).slice(0, 10);
+      const byPayMethod = Object.values(pmMap).sort((a, b) => b.sum - a.sum).map(x => ({
+        ...x, pct: totalSpend ? ((x.sum / totalSpend) * 100).toFixed(1) : '0.0'
+      }));
+
+      return {
+        totalSpend,
+        totalRefund,
+        count: spendCount,
+        avgPerItem: spendCount ? Math.round(totalSpend / spendCount) : 0,
+        byCategory,
+        topPlaces,
+        byPayMethod,
+      };
+    });
+
+    /* ---------- Chart.js グラフ描画 ---------- */
+    let trendChartInst = null;
+    let overtimeChartInst = null;
+    let categoryChartInst = null;
+    let placeChartInst = null;
+
+    function renderTrendCharts() {
+      const ctx1 = document.getElementById('trendChart');
+      const ctx2 = document.getElementById('overtimeChart');
+      if (!ctx1 || !ctx2) return;
+
+      const confirmed = monthlyComputedList.value.filter(m => m.isConfirmed);
+      let labels = [], salaries = [], costs = [], netRems = [], overtimes = [];
+
+      if (trendMode.value === 'yearly') {
+        const yMap = new Map();
+        confirmed.forEach(m => {
+          if (!yMap.has(m.year)) yMap.set(m.year, { cnt: 0, s: 0, c: 0, n: 0, o: 0, oc: 0 });
+          const g = yMap.get(m.year);
+          g.cnt++; g.s += m.salary; g.c += m.cost; g.n += (m.netRem || 0);
+          if (m.ot !== null) { g.o += m.ot; g.oc++; }
+        });
+        for (const [y, g] of yMap.entries()) {
+          labels.push(y + '年');
+          salaries.push(Math.round(g.s / g.cnt));
+          costs.push(Math.round(g.c / g.cnt));
+          netRems.push(Math.round(g.n / g.cnt));
+          overtimes.push(g.oc ? Number((g.o / g.oc).toFixed(1)) : 0);
+        }
+      } else if (trendMode.value === 'half') {
+        const list = [...halfYearSummaries.value].reverse();
+        list.forEach(h => {
+          labels.push(h.half.replace('年', '/'));
+          salaries.push(Math.round(h.salary / h.months));
+          costs.push(Math.round(h.cost / h.months));
+          netRems.push(Math.round(h.netRem / h.months));
+          overtimes.push(h.avgOt === '—' ? 0 : Number(h.avgOt));
+        });
+      } else {
+        const recent = confirmed.slice(-24);
+        recent.forEach(m => {
+          labels.push(m.ym);
+          salaries.push(m.salary);
+          costs.push(m.cost);
+          netRems.push(m.netRem || 0);
+          overtimes.push(m.ot || 0);
+        });
+      }
+
+      if (trendChartInst) trendChartInst.destroy();
+      trendChartInst = new Chart(ctx1, {
+        type: 'bar',
+        data: {
+          labels,
+          datasets: [
+            { label: '手取り(月平均/月)', data: salaries, backgroundColor: 'rgba(14, 165, 233, 0.75)', borderRadius: 4 },
+            { label: '月コスト', data: costs, backgroundColor: 'rgba(148, 163, 184, 0.65)', borderRadius: 4 },
+            { label: '純残金', data: netRems, type: 'line', borderColor: '#4f46e5', backgroundColor: '#4f46e5', tension: 0.25, borderWidth: 2.5 },
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { position: 'bottom' } },
+          scales: { y: { ticks: { callback: v => '¥' + (v / 10000) + '万' } } }
+        }
+      });
+
+      if (overtimeChartInst) overtimeChartInst.destroy();
+      overtimeChartInst = new Chart(ctx2, {
+        type: 'line',
+        data: {
+          labels,
+          datasets: [
+            { label: '残業時間 (h)', data: overtimes, borderColor: '#f59e0b', backgroundColor: 'rgba(245, 158, 11, 0.15)', fill: true, yAxisID: 'y', tension: 0.3 },
+            { label: '手取り (円)', data: salaries, borderColor: '#0ea5e9', yAxisID: 'y1', tension: 0.3 },
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { position: 'bottom' } },
+          scales: {
+            y: { position: 'left', title: { display: true, text: '残業 (h)' } },
+            y1: { position: 'right', grid: { drawOnChartArea: false }, ticks: { callback: v => (v / 10000) + '万' } },
+          }
+        }
+      });
+    }
+
+    function renderAnalyticsCharts() {
+      const ctxCat = document.getElementById('categoryChart');
+      const ctxPlace = document.getElementById('placeChart');
+      if (!ctxCat || !ctxPlace) return;
+
+      const st = analyticsStats.value;
+      const palette = ['#0ea5e9', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#6366f1', '#14b8a6', '#f97316', '#64748b', '#ef4444', '#84cc16', '#a855f7'];
+
+      if (categoryChartInst) categoryChartInst.destroy();
+      categoryChartInst = new Chart(ctxCat, {
+        type: 'doughnut',
+        data: {
+          labels: st.byCategory.map(c => c.name),
+          datasets: [{ data: st.byCategory.map(c => c.sum), backgroundColor: palette }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { position: 'right', labels: { boxWidth: 12, font: { size: 11 } } } }
+        }
+      });
+
+      if (placeChartInst) placeChartInst.destroy();
+      placeChartInst = new Chart(ctxPlace, {
+        type: 'bar',
+        data: {
+          labels: st.topPlaces.map(p => p.name),
+          datasets: [{ label: '支出合計 (円)', data: st.topPlaces.map(p => p.sum), backgroundColor: '#0284c7', borderRadius: 6 }]
+        },
+        options: {
+          indexAxis: 'y',
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { display: false } },
+          scales: { x: { ticks: { callback: v => '¥' + v.toLocaleString() } } }
+        }
+      });
+    }
+
+    watch([activeTab, trendMode, monthlies, details], () => {
+      if (activeTab.value === 'trend') nextTick(renderTrendCharts);
+      if (activeTab.value === 'analytics') nextTick(renderAnalyticsCharts);
+    });
+    watch(analyticsPeriod, () => {
+      if (activeTab.value === 'analytics') nextTick(renderAnalyticsCharts);
+    });
+
+    /* ---------- 起動時処理 ---------- */
+    onMounted(async () => {
+      // Service Worker 登録（オフライン起動用）
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('./sw.js').catch(() => {});
+      }
+
+      // オンライン/オフライン検知 & 復帰時自動同期
+      window.addEventListener('online', () => {
+        isOnline.value = true;
+        showToast('オンラインに復帰しました。同期します...');
+        if (isConfigured.value) syncNow(false);
+      });
+      window.addEventListener('offline', () => {
+        isOnline.value = false;
+        showToast('オフラインになりました（端末内に保存されます）', 'warn');
+      });
+
+      // 共有URLパラメータ（?api=...&token=...）の自動取り込み
+      const params = new URLSearchParams(window.location.search);
+      const qApi = params.get('api');
+      const qToken = params.get('token');
+      let autoFullSync = false;
+      if (qApi && qToken) {
+        configForm.apiUrl = qApi;
+        configForm.token = qToken;
+        localStorage.setItem('kakeibo_api_url', qApi);
+        localStorage.setItem('kakeibo_token', qToken);
+        // URLバーからトークンを消して安全に保つ
+        window.history.replaceState({}, document.title, window.location.pathname);
+        autoFullSync = true;
+      }
+
+      // 1. まずローカルIndexedDBから爆速表示
+      await loadFromLocalDB();
+
+      // 2. 設定済み＆オンラインなら裏で最新同期
+      if (isConfigured.value && isOnline.value) {
+        syncNow(autoFullSync || monthlies.value.length === 0);
+      }
+    });
+
+    return {
+      tabs, activeTab, isOnline, isSyncing, role, isConfigured, isAdmin,
+      lastSyncTime, configForm, viewerTokenInput, toast,
+      monthlies, details, outboxDetails, outboxMonthlies, master,
+      selectedYm, detailSearch, detailCategoryFilter, trendMode, analyticsPeriod,
+      amountInput, form, monthlyModal,
+      pendingCount, pendingDetailIds, activeDetailsCount,
+      currentMonthDetails, filteredMonthDetails, filteredMonthSum, currentMonthlyView,
+      halfYearSummaries, availableYears, availableHalves, analyticsStats,
+      fmtYen, fmtSignedYen, calcHalfLabel, shiftMonth,
+      selectQuickPlace, resetForm, submitDetail, editDetail, deleteDetail,
+      openMonthlyModal, saveMonthlySummary, syncNow, saveConfigAndSync, copyViewerShareUrl,
+    };
+  }
+}).mount('#app');
+</script>
+</body>
+</html>
