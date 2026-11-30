@@ -1,4 +1,4 @@
-const CACHE_NAME = 'kakeibo-pwa-v1';
+const CACHE_NAME = 'kakeibo-pwa-v2';
 const APP_ASSETS = [
   './',
   './index.html',
@@ -38,7 +38,22 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Cache-First（キャッシュがあれば即返し、裏で更新するStale-While-Revalidate）
+  // Network-First for index.html so updates appear promptly, Cache-First for libraries
+  if (event.request.mode === 'navigate' || url.endsWith('index.html')) {
+    event.respondWith(
+      fetch(event.request)
+        .then((response) => {
+          if (response && response.status === 200) {
+            const clone = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+          }
+          return response;
+        })
+        .catch(() => caches.match(event.request))
+    );
+    return;
+  }
+
   event.respondWith(
     caches.match(event.request).then((cached) => {
       const networkFetch = fetch(event.request)

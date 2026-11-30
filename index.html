@@ -72,7 +72,7 @@
 
   <!-- トースト通知 -->
   <div v-if="toast.show"
-    class="fixed top-16 right-4 z-50 max-w-xs px-4 py-2.5 rounded-xl shadow-lg text-sm font-medium text-white transition"
+    class="fixed top-16 right-4 z-50 max-w-sm px-4 py-2.5 rounded-xl shadow-lg text-sm font-medium text-white transition"
     :class="toast.type === 'error' ? 'bg-rose-600' : (toast.type === 'warn' ? 'bg-amber-600' : 'bg-emerald-600')">
     {{ toast.message }}
   </div>
@@ -113,11 +113,12 @@
 
       <!-- 月次サマリーカード -->
       <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-4">
-        <div class="flex items-center justify-between mb-3">
-          <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <div class="flex items-center gap-2 flex-wrap">
             <h2 class="font-bold text-slate-800">{{ selectedYm }} の収支</h2>
             <span class="text-xs px-2 py-0.5 rounded-full font-semibold"
-              :class="currentMonthlyView.status === '確定' ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'">
+              :class="currentMonthlyView.status === '確定' ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'"
+              :title="currentMonthlyView.status === '確定' ? '翌月の給料入力により確定済み' : '翌月の給料・固定費が入力されると確定します'">
               {{ currentMonthlyView.status }}
             </span>
             <span v-if="currentMonthlyView.overtime !== ''" class="text-xs text-slate-500">
@@ -299,6 +300,8 @@
                 <span class="text-xs text-slate-600 truncate">{{ item['内容'] }}</span>
                 <span v-if="pendingDetailIds.has(item.UUID)"
                   class="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-bold">未同期</span>
+                <span v-if="autoMovedUuidSet.has(item.UUID)"
+                  class="text-[10px] px-1.5 py-0.5 rounded bg-sky-100 text-sky-700 font-semibold">自動繰越</span>
               </div>
               <div class="flex items-center gap-2 mt-0.5 text-[11px] text-slate-400 flex-wrap">
                 <span>購入: {{ item['購入日'] || '未記入' }}</span>
@@ -327,6 +330,122 @@
          タブ2：半期決算・10年推移
     ============================================================ -->
     <section v-show="activeTab === 'trend'" class="space-y-4">
+
+      <!-- スプレッドシート風 半期クイック確認シート -->
+      <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="font-bold text-slate-800 text-sm sm:text-base">半期シート（ザクッと確認）</h2>
+            <p class="text-[11px] text-slate-500">各月の見出しをタップすると、その月の明細画面へ移動します。</p>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <button @click="shiftHalfSheet(1)" :disabled="halfSheetIndex >= availableHalvesAll.length - 1"
+              class="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 disabled:opacity-30 text-xs font-bold">◀</button>
+            <select v-model="selectedHalfSheet"
+              class="px-3 py-1.5 rounded-lg border border-slate-300 text-xs sm:text-sm font-bold bg-slate-50">
+              <option v-for="h in availableHalvesAll" :key="h" :value="h">{{ h }}</option>
+            </select>
+            <button @click="shiftHalfSheet(-1)" :disabled="halfSheetIndex <= 0"
+              class="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 disabled:opacity-30 text-xs font-bold">▶</button>
+          </div>
+        </div>
+
+        <div class="flex flex-col lg:flex-row lg:items-end gap-3">
+          <!-- 6ヶ月グリッド表 -->
+          <div class="flex-1 overflow-x-auto border border-slate-400 rounded-lg">
+            <table class="w-full text-xs sm:text-sm text-center border-collapse whitespace-nowrap">
+              <thead>
+                <tr class="bg-[#5c9a45] text-white font-bold">
+                  <th class="py-2 px-2.5 border-r border-b border-slate-600 w-32 bg-[#5c9a45]">月</th>
+                  <th v-for="col in halfSheetData.months" :key="col.ym"
+                    @click="jumpToMonth(col.ym)"
+                    class="py-2 px-3 border-r last:border-r-0 border-b border-slate-600 cursor-pointer hover:bg-[#4c8238] transition"
+                    title="タップしてこの月の詳細を開く">
+                    {{ col.monthNum }}
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr class="border-b border-dotted border-slate-400">
+                  <th class="py-1.5 px-2.5 bg-[#5c9a45] text-white font-bold border-r border-slate-600">残業時間</th>
+                  <td v-for="col in halfSheetData.months" :key="'ot-'+col.ym"
+                    class="py-1.5 px-2 border-r last:border-r-0 border-slate-300 font-medium text-slate-800">
+                    {{ col.overtime !== '' ? col.overtime : '' }}
+                  </td>
+                </tr>
+                <tr class="border-b border-dotted border-slate-400">
+                  <th class="py-1.5 px-2.5 bg-[#5c9a45] text-white font-bold border-r border-slate-600">給料金額(手取り)</th>
+                  <td v-for="col in halfSheetData.months" :key="'sal-'+col.ym"
+                    class="py-1.5 px-2 border-r last:border-r-0 border-slate-300 font-medium text-slate-900">
+                    {{ col.salary !== null ? fmtYen(col.salary) : '' }}
+                  </td>
+                </tr>
+                <tr class="border-b border-dotted border-slate-400">
+                  <th class="py-1.5 px-2.5 bg-[#5c9a45] text-white font-bold border-r border-slate-600">月コスト</th>
+                  <td v-for="col in halfSheetData.months" :key="'cost-'+col.ym"
+                    class="py-1.5 px-2 border-r last:border-r-0 border-slate-300 text-slate-700">
+                    {{ col.cost !== null ? fmtYen(col.cost) : '' }}
+                  </td>
+                </tr>
+                <tr class="border-b border-dotted border-slate-400">
+                  <th class="py-1.5 px-2.5 bg-[#5c9a45] text-white font-bold border-r border-slate-600">残金</th>
+                  <td v-for="col in halfSheetData.months" :key="'rem-'+col.ym"
+                    class="py-1.5 px-2 border-r last:border-r-0 border-slate-300 font-medium"
+                    :class="col.rem !== null && col.rem < 0 ? 'text-rose-600' : 'text-slate-900'">
+                    {{ col.rem !== null ? fmtYen(col.rem) : '' }}
+                  </td>
+                </tr>
+                <tr class="border-b border-dotted border-slate-400">
+                  <th class="py-1.5 px-2.5 bg-[#5c9a45] text-white font-bold border-r border-slate-600">10%貯金</th>
+                  <td v-for="col in halfSheetData.months" :key="'sav-'+col.ym"
+                    class="py-1.5 px-2 border-r last:border-r-0 border-slate-300"
+                    :class="!col.hasSalary ? 'text-slate-400 text-xs' : 'text-slate-800'">
+                    {{ col.hasSalary ? fmtYen(Math.round(col.sav10)) : '未確定' }}
+                  </td>
+                </tr>
+                <tr>
+                  <th class="py-1.5 px-2.5 bg-[#5c9a45] text-white font-bold border-r border-slate-600">純残金</th>
+                  <td v-for="col in halfSheetData.months" :key="'net-'+col.ym"
+                    class="py-1.5 px-2 border-r last:border-r-0 border-slate-300 font-bold"
+                    :class="!col.hasSalary ? 'text-slate-400 font-normal text-xs' : (col.netRem < 0 ? 'text-rose-600' : 'text-slate-900')">
+                    {{ col.hasSalary ? fmtYen(col.netRem) : '未確定' }}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <!-- 右側：半期決算ボックス（3行） -->
+          <div class="lg:w-48 shrink-0 border border-slate-300 rounded-lg overflow-hidden">
+            <table class="w-full text-xs sm:text-sm border-collapse">
+              <tbody>
+                <tr class="border-b border-slate-200">
+                  <th class="py-2 px-2.5 bg-[#5c9a45] text-white font-bold text-center w-24">半期分貯金</th>
+                  <td class="py-2 px-2.5 text-right font-semibold text-slate-800 bg-white">
+                    {{ fmtYen(Math.round(halfSheetData.totalSav10)) }}
+                  </td>
+                </tr>
+                <tr class="border-b border-slate-200">
+                  <th class="py-2 px-2.5 bg-[#5c9a45] text-white font-bold text-center">純残金計</th>
+                  <td class="py-2 px-2.5 text-right font-semibold bg-white"
+                    :class="halfSheetData.totalNetRem < 0 ? 'text-rose-600' : 'text-slate-800'">
+                    {{ fmtYen(halfSheetData.totalNetRem) }}
+                  </td>
+                </tr>
+                <tr>
+                  <th class="py-2 px-2.5 bg-[#5c9a45] text-white font-bold text-center">決算</th>
+                  <td class="py-2 px-2.5 text-right font-extrabold text-base bg-white"
+                    :class="halfSheetData.settlement < 0 ? 'text-rose-600' : 'text-blue-700'">
+                    {{ fmtYen(Math.round(halfSheetData.settlement)) }}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- 収支・残業の推移グラフ -->
       <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-4">
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
           <h2 class="font-bold text-slate-800">収支・残業の推移グラフ</h2>
@@ -354,8 +473,8 @@
       <!-- 半期決算一覧テーブル -->
       <div class="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
         <div class="p-4 border-b border-slate-100">
-          <h3 class="font-bold text-slate-800">半期ごとの決算サマリー</h3>
-          <p class="text-xs text-slate-500 mt-0.5">ボーナス月（6月・12月）区切りの集計です。確定月のみ合算しています。</p>
+          <h3 class="font-bold text-slate-800">半期ごとの決算サマリー（全期間）</h3>
+          <p class="text-xs text-slate-500 mt-0.5">ボーナス月（6月・12月）区切りの集計です。行をタップすると上の半期シートを切り替えます。</p>
         </div>
         <div class="overflow-x-auto">
           <table class="w-full text-xs sm:text-sm text-right whitespace-nowrap">
@@ -373,13 +492,16 @@
               </tr>
             </thead>
             <tbody class="divide-y divide-slate-100">
-              <tr v-for="h in halfYearSummaries" :key="h.half" class="hover:bg-slate-50">
+              <tr v-for="h in halfYearSummaries" :key="h.half"
+                @click="selectedHalfSheet = h.half"
+                class="hover:bg-sky-50/60 cursor-pointer transition"
+                :class="selectedHalfSheet === h.half ? 'bg-sky-50' : ''">
                 <td class="py-2.5 px-3 text-left font-bold text-slate-800">{{ h.half }}</td>
                 <td class="py-2.5 px-3 text-slate-500">{{ h.months }}ヶ月</td>
                 <td class="py-2.5 px-3 text-slate-600">{{ h.avgOt }}h</td>
                 <td class="py-2.5 px-3 font-medium">{{ fmtYen(h.salary) }}</td>
                 <td class="py-2.5 px-3 text-slate-600">{{ fmtYen(h.cost) }}</td>
-                <td class="py-2.5 px-3 text-emerald-700 font-medium">{{ fmtYen(h.sav10) }}</td>
+                <td class="py-2.5 px-3 text-emerald-700 font-medium">{{ fmtYen(Math.round(h.sav10)) }}</td>
                 <td class="py-2.5 px-3 text-amber-800">{{ fmtYen(h.itemsSum) }}</td>
                 <td class="py-2.5 px-3 font-bold" :class="h.netRem < 0 ? 'text-rose-600' : 'text-indigo-700'">
                   {{ fmtSignedYen(h.netRem) }}
@@ -510,7 +632,7 @@
       <div v-if="isAdmin" class="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 sm:p-5 space-y-3">
         <h3 class="font-bold text-slate-800 text-sm sm:text-base">奥様用「閲覧専用」かんたん設定リンク</h3>
         <p class="text-xs text-slate-500">
-          閲覧専用トークン（例: SATOMI）を入力してリンクをコピーし、LINE等で共有すると、開くだけで自動的に閲覧専用モードで接続されます。
+          閲覧専用トークンを入力してリンクをコピーし、LINE等で共有すると、開くだけで自動的に閲覧専用モードで接続されます。
         </p>
         <div class="flex gap-2">
           <input type="text" v-model="viewerTokenInput" placeholder="閲覧専用トークンを入力"
@@ -541,7 +663,7 @@
           </div>
           <div v-for="m in outboxMonthlies" :key="m['年月']" class="flex justify-between">
             <span>[月次] {{ m['年月'] }} 給料・コスト更新</span>
-            <span class="font-bold">{{ fmtYen(m['給料_手取り']) }}</span>
+            <span class="font-bold">{{ m['給料_手取り'] !== '' ? fmtYen(m['給料_手取り']) : '削除(未確定)' }}</span>
           </div>
         </div>
       </div>
@@ -567,6 +689,12 @@
         <h3 class="font-bold text-slate-800">{{ selectedYm }} の給料・月コスト編集</h3>
         <button @click="monthlyModal.open = false" class="text-slate-400 hover:text-slate-600 font-bold">✕</button>
       </div>
+
+      <!-- 自動繰越の案内 -->
+      <div v-if="monthlyModal.willRolloverHint" class="p-3 rounded-xl bg-sky-50 border border-sky-200 text-xs text-sky-900 leading-relaxed">
+        <strong>自動確定＆繰越：</strong>この月の給料を保存すると、前月（{{ getPrevYm(selectedYm) }}）が<strong>確定</strong>になり、前月の純残金が0に近づくよう明細一覧の下段から順番に当月へ自動移行されます。
+      </div>
+
       <div class="space-y-3">
         <div>
           <label class="block text-xs font-semibold text-slate-600 mb-1">給料金額 (手取り・円)</label>
@@ -589,9 +717,17 @@
             class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm" />
         </div>
       </div>
-      <div class="flex justify-end gap-2 pt-2">
-        <button @click="monthlyModal.open = false" class="px-4 py-2 rounded-xl border border-slate-300 text-sm font-semibold">キャンセル</button>
-        <button @click="saveMonthlySummary" class="px-5 py-2 rounded-xl bg-sky-600 text-white text-sm font-bold">保存する</button>
+
+      <div class="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
+        <button v-if="monthlyModal.hasExistingData" type="button" @click="deleteMonthlySummary"
+          class="px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs sm:text-sm font-bold">
+          入力を削除
+        </button>
+        <div v-else></div>
+        <div class="flex items-center gap-2">
+          <button @click="monthlyModal.open = false" class="px-4 py-2 rounded-xl border border-slate-300 text-sm font-semibold">キャンセル</button>
+          <button @click="saveMonthlySummary" class="px-5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-bold">保存する</button>
+        </div>
       </div>
     </div>
   </div>
@@ -696,6 +832,34 @@ function getCurrentYm() {
   return getTodayStr().slice(0, 7);
 }
 
+function addMonthsYm(ym, delta) {
+  const [y, m] = String(ym).split('-').map(Number);
+  const d = new Date(y, m - 1 + delta, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function getPrevYm(ym) {
+  return addMonthsYm(ym, -1);
+}
+
+function getNextYm(ym) {
+  return addMonthsYm(ym, 1);
+}
+
+function parseHalfLabel(halfLabel) {
+  const m = String(halfLabel || '').match(/^(\d{4})年(上期|下期)$/);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const isFirst = m[2] === '上期';
+  const monthNums = isFirst ? [1, 2, 3, 4, 5, 6] : [7, 8, 9, 10, 11, 12];
+  return {
+    year,
+    isFirst,
+    monthNums,
+    yms: monthNums.map(n => `${year}-${String(n).padStart(2, '0')}`),
+  };
+}
+
 /* ============================================================================
  * Vue 3 アプリ本体
  * ========================================================================== */
@@ -729,6 +893,7 @@ createApp({
     const details = ref([]);
     const outboxDetails = ref([]);
     const outboxMonthlies = ref([]);
+    const rolloverLog = ref({}); // { "2026-12": { fromYm: "2026-11", uuids: [...] } }
     const master = ref({
       places: ['Amazon', 'マルエツ', 'マクドナルド', 'ユニクロ', 'ガソリンスタンド', 'コストコ', 'マツキヨ', 'セブンイレブン', 'イオン', 'クリエイト', 'GU', 'ヨドバシ'],
       paymentMethods: ['d払い', 'dカード', '現金', 'その他'],
@@ -736,6 +901,7 @@ createApp({
     });
 
     const selectedYm = ref(getCurrentYm());
+    const selectedHalfSheet = ref('');
     const detailSearch = ref('');
     const detailCategoryFilter = ref('');
     const trendMode = ref('yearly');
@@ -748,7 +914,7 @@ createApp({
       toast.type = type;
       toast.show = true;
       clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => { toast.show = false; }, 3200);
+      toastTimer = setTimeout(() => { toast.show = false; }, 3800);
     }
 
     // クイック入力フォーム
@@ -776,6 +942,8 @@ createApp({
       cost: '',
       overtime: '',
       memo: '',
+      hasExistingData: false,
+      willRolloverHint: false,
     });
 
     const pendingCount = computed(() => outboxDetails.value.length + outboxMonthlies.value.length);
@@ -783,10 +951,17 @@ createApp({
     const activeDetails = computed(() => details.value.filter(d => Number(d['削除フラグ'] || 0) !== 1));
     const activeDetailsCount = computed(() => activeDetails.value.length);
 
+    // 現在選択中の月に自動繰越されたUUID集合（バッジ表示用）
+    const autoMovedUuidSet = computed(() => {
+      const entry = rolloverLog.value[selectedYm.value];
+      return new Set(entry && Array.isArray(entry.uuids) ? entry.uuids : []);
+    });
+
     /* ---------- フォーマット系 ---------- */
     function fmtYen(v) {
       if (v === '' || v === null || v === undefined || isNaN(Number(v))) return '—';
-      return '¥' + Math.round(Number(v)).toLocaleString();
+      const n = Math.round(Number(v));
+      return (n < 0 ? '-¥' : '¥') + Math.abs(n).toLocaleString();
     }
     function fmtSignedYen(v) {
       if (v === '' || v === null || v === undefined || isNaN(Number(v))) return '—';
@@ -800,16 +975,36 @@ createApp({
     }
 
     function shiftMonth(delta) {
-      const [y, m] = selectedYm.value.split('-').map(Number);
-      const d = new Date(y, m - 1 + delta, 1);
-      selectedYm.value = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      selectedYm.value = addMonthsYm(selectedYm.value, delta);
+    }
+
+    function jumpToMonth(ym) {
+      selectedYm.value = ym;
+      activeTab.value = 'monthly';
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    /* ---------- 給料入力済み＆確定判定（翌月の給料入力で確定） ---------- */
+    function hasSalaryForYm(ym) {
+      const row = monthlies.value.find(m => m['年月'] === ym);
+      return Boolean(row && row['給料_手取り'] !== '' && row['給料_手取り'] !== null && !isNaN(Number(row['給料_手取り'])));
+    }
+
+    function isMonthConfirmed(ym) {
+      return hasSalaryForYm(ym) && hasSalaryForYm(getNextYm(ym));
+    }
+
+    function sortMonthDetails(list) {
+      return [...list].sort((a, b) =>
+        String(b['購入日'] || '').localeCompare(String(a['購入日'] || '')) ||
+        String(b['更新日時'] || '').localeCompare(String(a['更新日時'] || '')) ||
+        String(a.UUID || '').localeCompare(String(b.UUID || ''))
+      );
     }
 
     /* ---------- 月次ビュー計算 ---------- */
     const currentMonthDetails = computed(() => {
-      return activeDetails.value
-        .filter(d => d['計上年月'] === selectedYm.value)
-        .sort((a, b) => String(b['購入日'] || '').localeCompare(String(a['購入日'] || '')) || String(b['更新日時'] || '').localeCompare(String(a['更新日時'] || '')));
+      return sortMonthDetails(activeDetails.value.filter(d => d['計上年月'] === selectedYm.value));
     });
 
     const filteredMonthDetails = computed(() => {
@@ -835,7 +1030,7 @@ createApp({
       const salary = (row && row['給料_手取り'] !== '' && row['給料_手取り'] !== null) ? Number(row['給料_手取り']) : '';
       const cost = (row && row['月コスト'] !== '' && row['月コスト'] !== null) ? Number(row['月コスト']) : '';
       const overtime = (row && row['残業時間'] !== '' && row['残業時間'] !== null) ? row['残業時間'] : '';
-      const status = salary !== '' ? '確定' : '未確定';
+      const status = isMonthConfirmed(selectedYm.value) ? '確定' : '未確定';
       let rem = '';
       let sav10 = 0;
       let netRem = '';
@@ -843,6 +1038,8 @@ createApp({
         rem = salary - (cost === '' ? 0 : cost);
         sav10 = rem > 0 ? Math.round(rem * 10) / 100 : 0;
         netRem = rem - itemsSum;
+      } else if (cost !== '') {
+        rem = -cost;
       }
       return { salary, cost, overtime, status, rem, sav10, itemsSum, netRem, memo: row ? (row['メモ'] || '') : '' };
     });
@@ -850,7 +1047,6 @@ createApp({
     /* ---------- クイック入力・編集・削除 ---------- */
     function selectQuickPlace(place) {
       form.place = place;
-      // よく使う店に応じたカテゴリ・支払方法の自動補助
       if (['マルエツ', 'コストコ', 'エイビイ', '業務スーパー', 'ロピア', 'イオン'].includes(place)) {
         form.category = '食費';
       } else if (['マクドナルド', 'スシロー', 'サイゼリヤ', 'しゃぶ葉'].includes(place)) {
@@ -895,11 +1091,9 @@ createApp({
         '更新日時': nowIso,
       };
 
-      // 1. ローカルDB＆Outboxへ即座に保存（オフラインでも安全）
       await dbPutMany('details', [record]);
       await dbPutMany('outbox_details', [record]);
 
-      // 2. 画面ステートへ即時反映
       const idx = details.value.findIndex(d => d.UUID === record.UUID);
       if (idx >= 0) details.value.splice(idx, 1, record);
       else details.value.push(record);
@@ -953,50 +1147,31 @@ createApp({
       if (isOnline.value && isConfigured.value) syncNow(false);
     }
 
+    /* ---------- ロールオーバーログ永続化 ---------- */
+    async function saveRolloverLog(newLog) {
+      rolloverLog.value = { ...newLog };
+      localStorage.setItem('kakeibo_rollover_log', JSON.stringify(rolloverLog.value));
+      await dbSetMeta('rollover_log', rolloverLog.value);
+    }
+
+    /* ---------- 月次サマリー編集・削除・自動明細移行 ---------- */
     function openMonthlyModal() {
       const v = currentMonthlyView.value;
-      // 前月の月コストをデフォルト補完
       let defaultCost = v.cost;
       if (defaultCost === '') {
-        const sorted = [...monthlies.value].filter(m => m['月コスト'] !== '').sort((a, b) => b['年月'].localeCompare(a['年月']));
+        const sorted = [...monthlies.value].filter(m => m['月コスト'] !== '' && m['月コスト'] !== null).sort((a, b) => b['年月'].localeCompare(a['年月']));
         if (sorted.length > 0) defaultCost = sorted[0]['月コスト'];
       }
       monthlyModal.salary = v.salary;
       monthlyModal.cost = defaultCost;
       monthlyModal.overtime = v.overtime;
       monthlyModal.memo = v.memo;
+      monthlyModal.hasExistingData = (v.salary !== '' || v.cost !== '' || v.overtime !== '' || v.memo !== '');
+      monthlyModal.willRolloverHint = !hasSalaryForYm(selectedYm.value) && hasSalaryForYm(getPrevYm(selectedYm.value));
       monthlyModal.open = true;
     }
 
-    async function saveMonthlySummary() {
-      if (!isAdmin.value) return;
-      const nowIso = new Date().toISOString();
-      const salary = monthlyModal.salary === '' ? '' : Math.round(Number(monthlyModal.salary));
-      const cost = monthlyModal.cost === '' ? '' : Math.round(Number(monthlyModal.cost));
-      const overtime = monthlyModal.overtime === '' ? '' : Number(monthlyModal.overtime);
-      const itemsSum = currentMonthDetails.value.reduce((acc, d) => acc + (Number(d['金額']) || 0), 0);
-      const rem = salary !== '' ? salary - (cost === '' ? 0 : cost) : '';
-      const sav10 = (rem !== '' && rem > 0) ? Math.round(rem * 10) / 100 : 0;
-      const netRem = rem !== '' ? rem - itemsSum : '';
-
-      const record = {
-        '年月': selectedYm.value,
-        '半期': calcHalfLabel(selectedYm.value),
-        '残業時間': overtime,
-        '給料_手取り': salary,
-        '月コスト': cost,
-        '残金': rem,
-        '10pct貯金': sav10,
-        '変動支出計': itemsSum,
-        '純残金_原本': netRem,
-        'ステータス': salary !== '' ? '確定' : '未確定',
-        'メモ': monthlyModal.memo || '',
-        '更新日時': nowIso,
-      };
-
-      await dbPutMany('monthlies', [record]);
-      await dbPutMany('outbox_monthlies', [record]);
-
+    function upsertLocalMonthlyState(record) {
       const idx = monthlies.value.findIndex(m => m['年月'] === record['年月']);
       if (idx >= 0) monthlies.value.splice(idx, 1, record);
       else monthlies.value.push(record);
@@ -1004,9 +1179,229 @@ createApp({
       const oIdx = outboxMonthlies.value.findIndex(m => m['年月'] === record['年月']);
       if (oIdx >= 0) outboxMonthlies.value.splice(oIdx, 1, record);
       else outboxMonthlies.value.push(record);
+    }
+
+    function upsertLocalDetailState(record) {
+      const idx = details.value.findIndex(d => d.UUID === record.UUID);
+      if (idx >= 0) details.value.splice(idx, 1, record);
+      else details.value.push(record);
+
+      const oIdx = outboxDetails.value.findIndex(d => d.UUID === record.UUID);
+      if (oIdx >= 0) outboxDetails.value.splice(oIdx, 1, record);
+      else outboxDetails.value.push(record);
+    }
+
+    async function saveMonthlySummary() {
+      if (!isAdmin.value) return;
+      const ym = selectedYm.value;
+      const prevYm = getPrevYm(ym);
+      const wasSalaryEntered = hasSalaryForYm(ym);
+      const nowIso = new Date().toISOString();
+
+      const salary = monthlyModal.salary === '' ? '' : Math.round(Number(monthlyModal.salary));
+      const cost = monthlyModal.cost === '' ? '' : Math.round(Number(monthlyModal.cost));
+      const overtime = monthlyModal.overtime === '' ? '' : Number(monthlyModal.overtime);
+
+      const movedRecords = [];
+      let prevUpdatedMonthly = null;
+      let prevNewNetRem = null;
+
+      // 新規に給料が入力されたタイミングで、前月が給料入力済みなら純残金が0に近づくよう下段から自動移行
+      if (!wasSalaryEntered && salary !== '' && hasSalaryForYm(prevYm)) {
+        const prevRow = monthlies.value.find(m => m['年月'] === prevYm);
+        const prevSalary = Number(prevRow['給料_手取り']);
+        const prevCost = (prevRow['月コスト'] !== '' && prevRow['月コスト'] !== null) ? Number(prevRow['月コスト']) : 0;
+        const prevRem = prevSalary - prevCost;
+
+        const prevDetails = sortMonthDetails(activeDetails.value.filter(d => d['計上年月'] === prevYm));
+        const prevItemsSum = prevDetails.reduce((acc, d) => acc + (Number(d['金額']) || 0), 0);
+        let curNetRem = prevRem - prevItemsSum;
+
+        // 明細一覧の下段（末尾）から順番に、移行すると純残金が0に近づく間だけ当月へ移行
+        for (let i = prevDetails.length - 1; i >= 0; i--) {
+          const item = prevDetails[i];
+          const amt = Number(item['金額']) || 0;
+          const candidateNet = curNetRem + amt;
+          if (Math.abs(candidateNet) < Math.abs(curNetRem)) {
+            movedRecords.push({
+              ...item,
+              '計上年月': ym,
+              '更新日時': nowIso,
+            });
+            curNetRem = candidateNet;
+          } else {
+            break;
+          }
+        }
+
+        if (movedRecords.length > 0) {
+          await dbPutMany('details', movedRecords);
+          await dbPutMany('outbox_details', movedRecords);
+          movedRecords.forEach(upsertLocalDetailState);
+
+          const nextLog = { ...rolloverLog.value };
+          nextLog[ym] = {
+            fromYm: prevYm,
+            uuids: movedRecords.map(r => r.UUID),
+          };
+          await saveRolloverLog(nextLog);
+        }
+
+        // 前月の月次サマリーも最新値で更新
+        const newPrevItemsSum = prevRem - curNetRem;
+        prevNewNetRem = curNetRem;
+        prevUpdatedMonthly = {
+          ...prevRow,
+          '残金': prevRem,
+          '10pct貯金': prevRem > 0 ? Math.round(prevRem * 10) / 100 : 0,
+          '変動支出計': Math.round(newPrevItemsSum),
+          '純残金_原本': Math.round(curNetRem),
+          'ステータス': '確定',
+          '更新日時': nowIso,
+        };
+      }
+
+      // 当月の明細合計（移行分を含む最新値）を再集計
+      const itemsSum = activeDetails.value
+        .filter(d => d['計上年月'] === ym)
+        .reduce((acc, d) => acc + (Number(d['金額']) || 0), 0);
+
+      const rem = salary !== '' ? salary - (cost === '' ? 0 : cost) : (cost !== '' ? -cost : '');
+      const sav10 = (salary !== '' && rem > 0) ? Math.round(rem * 10) / 100 : 0;
+      const netRem = salary !== '' ? rem - itemsSum : '';
+
+      const record = {
+        '年月': ym,
+        '半期': calcHalfLabel(ym),
+        '残業時間': overtime,
+        '給料_手取り': salary,
+        '月コスト': cost,
+        '残金': rem,
+        '10pct貯金': sav10,
+        '変動支出計': itemsSum,
+        '純残金_原本': netRem,
+        'ステータス': (salary !== '' && hasSalaryForYm(getNextYm(ym))) ? '確定' : '未確定',
+        'メモ': monthlyModal.memo || '',
+        '更新日時': nowIso,
+      };
+
+      const monthliesToSave = [record];
+      if (prevUpdatedMonthly) monthliesToSave.push(prevUpdatedMonthly);
+
+      await dbPutMany('monthlies', monthliesToSave);
+      await dbPutMany('outbox_monthlies', monthliesToSave);
+      monthliesToSave.forEach(upsertLocalMonthlyState);
 
       monthlyModal.open = false;
-      showToast(`${selectedYm.value} の月次データを保存しました`);
+
+      if (movedRecords.length > 0) {
+        showToast(`${prevYm}を確定し、明細${movedRecords.length}件を${ym}へ移行しました（${prevYm}純残金: ${fmtSignedYen(prevNewNetRem)}）`);
+      } else if (!wasSalaryEntered && salary !== '' && hasSalaryForYm(prevYm)) {
+        showToast(`${ym}を保存し、${prevYm}を確定しました（繰越対象なし）`);
+      } else {
+        showToast(`${ym}の月次データを保存しました`);
+      }
+
+      if (isOnline.value && isConfigured.value) syncNow(false);
+    }
+
+    async function deleteMonthlySummary() {
+      if (!isAdmin.value) return;
+      const ym = selectedYm.value;
+      const logEntry = rolloverLog.value[ym];
+      const rollbackCount = (logEntry && Array.isArray(logEntry.uuids)) ? logEntry.uuids.length : 0;
+
+      const confirmMsg = rollbackCount > 0
+        ? `${ym}の給料・固定費を削除しますか？\n\n前月（${logEntry.fromYm}）から自動移行された明細 ${rollbackCount}件も元の月へ戻ります。`
+        : `${ym}の給料・固定費データを削除（未確定に戻す）しますか？`;
+
+      if (!confirm(confirmMsg)) return;
+
+      const nowIso = new Date().toISOString();
+      const restoredRecords = [];
+      let affectedPrevYm = null;
+
+      // 自動移行した明細があれば元の月へ戻す
+      if (logEntry && logEntry.fromYm && Array.isArray(logEntry.uuids) && logEntry.uuids.length > 0) {
+        affectedPrevYm = logEntry.fromYm;
+        const targetIds = new Set(logEntry.uuids);
+        details.value.forEach(d => {
+          if (targetIds.has(d.UUID) && Number(d['削除フラグ'] || 0) !== 1 && d['計上年月'] === ym) {
+            restoredRecords.push({
+              ...d,
+              '計上年月': logEntry.fromYm,
+              '更新日時': nowIso,
+            });
+          }
+        });
+
+        if (restoredRecords.length > 0) {
+          await dbPutMany('details', restoredRecords);
+          await dbPutMany('outbox_details', restoredRecords);
+          restoredRecords.forEach(upsertLocalDetailState);
+        }
+
+        const nextLog = { ...rolloverLog.value };
+        delete nextLog[ym];
+        await saveRolloverLog(nextLog);
+      }
+
+      // 当月の給料・固定費をクリア（未確定に戻す）
+      const ymItemsSum = activeDetails.value
+        .filter(d => d['計上年月'] === ym)
+        .reduce((acc, d) => acc + (Number(d['金額']) || 0), 0);
+
+      const clearedRecord = {
+        '年月': ym,
+        '半期': calcHalfLabel(ym),
+        '残業時間': '',
+        '給料_手取り': '',
+        '月コスト': '',
+        '残金': '',
+        '10pct貯金': 0,
+        '変動支出計': ymItemsSum,
+        '純残金_原本': '',
+        'ステータス': '未確定',
+        'メモ': '',
+        '更新日時': nowIso,
+      };
+
+      const monthliesToSave = [clearedRecord];
+
+      // 前月がある場合は再計算して未確定に戻す
+      const prevYm = affectedPrevYm || getPrevYm(ym);
+      const prevRow = monthlies.value.find(m => m['年月'] === prevYm);
+      if (prevRow && hasSalaryForYm(prevYm)) {
+        const prevSalary = Number(prevRow['給料_手取り']);
+        const prevCost = (prevRow['月コスト'] !== '' && prevRow['月コスト'] !== null) ? Number(prevRow['月コスト']) : 0;
+        const prevRem = prevSalary - prevCost;
+        const prevItemsSum = activeDetails.value
+          .filter(d => d['計上年月'] === prevYm)
+          .reduce((acc, d) => acc + (Number(d['金額']) || 0), 0);
+
+        monthliesToSave.push({
+          ...prevRow,
+          '残金': prevRem,
+          '10pct貯金': prevRem > 0 ? Math.round(prevRem * 10) / 100 : 0,
+          '変動支出計': prevItemsSum,
+          '純残金_原本': prevRem - prevItemsSum,
+          'ステータス': '未確定',
+          '更新日時': nowIso,
+        });
+      }
+
+      await dbPutMany('monthlies', monthliesToSave);
+      await dbPutMany('outbox_monthlies', monthliesToSave);
+      monthliesToSave.forEach(upsertLocalMonthlyState);
+
+      monthlyModal.open = false;
+
+      if (restoredRecords.length > 0) {
+        showToast(`${ym}の給料・固定費を削除し、明細${restoredRecords.length}件を${affectedPrevYm}へ戻しました`);
+      } else {
+        showToast(`${ym}の給料・固定費を削除しました`);
+      }
+
       if (isOnline.value && isConfigured.value) syncNow(false);
     }
 
@@ -1025,7 +1420,6 @@ createApp({
         const token = configForm.token.trim();
         let data = null;
 
-        // 未送信キューがある場合は POST(push) で一括送信＋差分取得
         if (outboxDetails.value.length > 0 || outboxMonthlies.value.length > 0) {
           const payload = {
             action: 'push',
@@ -1043,7 +1437,6 @@ createApp({
           data = await res.json();
           if (!data.ok) throw new Error(data.message || data.error);
 
-          // サーバー適用済みIDをOutboxから削除
           if (Array.isArray(data.appliedDetailIds) && data.appliedDetailIds.length > 0) {
             await dbDeleteKeys('outbox_details', data.appliedDetailIds);
             const doneSet = new Set(data.appliedDetailIds);
@@ -1055,7 +1448,6 @@ createApp({
             outboxMonthlies.value = outboxMonthlies.value.filter(m => !doneSet.has(m['年月']));
           }
         } else {
-          // 未送信がない場合は GET(sync) で取得
           const sinceParam = fullSync ? '' : encodeURIComponent(lastSyncTime.value || '');
           const url = `${apiUrl}?action=sync&token=${encodeURIComponent(token)}&since=${sinceParam}`;
           const res = await fetch(url);
@@ -1063,13 +1455,11 @@ createApp({
           if (!data.ok) throw new Error(data.message || data.error);
         }
 
-        // 権限ロール更新
         if (data.role) {
           role.value = data.role;
           localStorage.setItem('kakeibo_role', data.role);
         }
 
-        // フル同期時はローカルストアを一旦クリアして最新原本と完全一致させる
         if (fullSync && !data.isDelta) {
           await dbClear('monthlies');
           await dbClear('details');
@@ -1091,7 +1481,6 @@ createApp({
           localStorage.setItem('kakeibo_last_sync', data.serverTime);
         }
 
-        // IndexedDBから画面ステートを再ロード（Outbox未送信分があればローカル優先で上書き）
         await loadFromLocalDB();
         showToast(fullSync ? '全件同期が完了しました' : '同期が完了しました');
       } catch (err) {
@@ -1103,18 +1492,27 @@ createApp({
     }
 
     async function loadFromLocalDB() {
-      const [mList, dList, omList, odList, savedMaster] = await Promise.all([
+      const [mList, dList, omList, odList, savedMaster, savedRollover] = await Promise.all([
         dbGetAll('monthlies'),
         dbGetAll('details'),
         dbGetAll('outbox_monthlies'),
         dbGetAll('outbox_details'),
         dbGetMeta('master'),
+        dbGetMeta('rollover_log'),
       ]);
       monthlies.value = mList;
       details.value = dList;
       outboxMonthlies.value = omList;
       outboxDetails.value = odList;
       if (savedMaster) master.value = savedMaster;
+      if (savedRollover) {
+        rolloverLog.value = savedRollover;
+      } else {
+        try {
+          const ls = localStorage.getItem('kakeibo_rollover_log');
+          if (ls) rolloverLog.value = JSON.parse(ls);
+        } catch (_) {}
+      }
     }
 
     async function saveConfigAndSync() {
@@ -1139,7 +1537,6 @@ createApp({
 
     /* ---------- 半期決算・年次集計 ---------- */
     const monthlyComputedList = computed(() => {
-      // 明細から各月の支出合計をマップ化
       const sumMap = {};
       activeDetails.value.forEach(d => {
         const ym = d['計上年月'];
@@ -1150,26 +1547,32 @@ createApp({
         .map(m => {
           const ym = m['年月'];
           const salary = m['給料_手取り'] === '' || m['給料_手取り'] === null ? null : Number(m['給料_手取り']);
-          const cost = m['月コスト'] === '' || m['月コスト'] === null ? 0 : Number(m['月コスト']);
+          const cost = m['月コスト'] === '' || m['月コスト'] === null ? null : Number(m['月コスト']);
           const ot = m['残業時間'] === '' || m['残業時間'] === null ? null : Number(m['残業時間']);
           const itemsSum = sumMap[ym] || 0;
-          const rem = salary !== null ? salary - cost : null;
-          const sav10 = m['10pct貯金'] !== '' && m['10pct貯金'] !== null ? Number(m['10pct貯金']) : (rem && rem > 0 ? Math.round(rem * 10) / 100 : 0);
-          // 原本に純残金がある過去横型データは原本尊重、縦型/新規は計算値
+          const hasSalary = salary !== null && !isNaN(salary);
+          const costVal = (cost !== null && !isNaN(cost)) ? cost : 0;
+          const rem = hasSalary ? (salary - costVal) : (cost !== null && !isNaN(cost) ? -cost : null);
+          const sav10 = hasSalary
+            ? (m['10pct貯金'] !== '' && m['10pct貯金'] !== null && Number(m['10pct貯金']) > 0
+                ? Number(m['10pct貯金'])
+                : (rem > 0 ? Math.round(rem * 10) / 100 : 0))
+            : 0;
           const netRem = (m['メモ'] === '横型原本移行' && m['純残金_原本'] !== '' && m['純残金_原本'] !== null)
             ? Number(m['純残金_原本'])
-            : (rem !== null ? rem - itemsSum : null);
+            : (hasSalary ? rem - itemsSum : null);
           return {
             ym, year: ym.slice(0, 4), half: m['半期'] || calcHalfLabel(ym),
             salary, cost, ot, itemsSum, rem, sav10, netRem,
-            isConfirmed: salary !== null,
+            hasSalary,
+            isConfirmed: isMonthConfirmed(ym),
           };
         });
     });
 
     const halfYearSummaries = computed(() => {
       const map = new Map();
-      monthlyComputedList.value.filter(m => m.isConfirmed).forEach(m => {
+      monthlyComputedList.value.filter(m => m.hasSalary).forEach(m => {
         if (!map.has(m.half)) {
           map.set(m.half, { half: m.half, months: 0, otSum: 0, otCnt: 0, salary: 0, cost: 0, sav10: 0, itemsSum: 0, netRem: 0 });
         }
@@ -1194,6 +1597,84 @@ createApp({
       return Array.from(s).sort().reverse();
     });
     const availableHalves = computed(() => halfYearSummaries.value.map(h => h.half));
+
+    // 半期シート用の選択肢（当月を含む全半期を新しい順で並べる）
+    const availableHalvesAll = computed(() => {
+      const s = new Set(monthlyComputedList.value.map(m => m.half));
+      s.add(calcHalfLabel(getCurrentYm()));
+      s.add(calcHalfLabel(selectedYm.value));
+      return Array.from(s).filter(Boolean).sort((a, b) => {
+        const pa = parseHalfLabel(a);
+        const pb = parseHalfLabel(b);
+        if (!pa || !pb) return b.localeCompare(a);
+        if (pa.year !== pb.year) return pb.year - pa.year;
+        return (pb.isFirst ? 0 : 1) - (pa.isFirst ? 0 : 1);
+      });
+    });
+
+    const halfSheetIndex = computed(() => availableHalvesAll.value.indexOf(selectedHalfSheet.value));
+
+    function shiftHalfSheet(delta) {
+      const nextIdx = halfSheetIndex.value + delta;
+      if (nextIdx >= 0 && nextIdx < availableHalvesAll.value.length) {
+        selectedHalfSheet.value = availableHalvesAll.value[nextIdx];
+      }
+    }
+
+    // 添付画像と同じレイアウトの半期シート用データ
+    const halfSheetData = computed(() => {
+      const targetHalf = selectedHalfSheet.value || availableHalvesAll.value[0] || calcHalfLabel(getCurrentYm());
+      const parsed = parseHalfLabel(targetHalf);
+      if (!parsed) return { months: [], totalSav10: 0, totalNetRem: 0, settlement: 0 };
+
+      const byYm = new Map();
+      monthlyComputedList.value.forEach(m => byYm.set(m.ym, m));
+
+      let totalSav10 = 0;
+      let totalNetRem = 0;
+
+      const cols = parsed.monthNums.map((mNum, idx) => {
+        const ym = parsed.yms[idx];
+        const m = byYm.get(ym);
+        const hasSalary = m ? m.hasSalary : false;
+        const overtime = (m && m.ot !== null) ? m.ot : '';
+        const salary = m ? m.salary : null;
+        const cost = m ? m.cost : null;
+        const rem = m ? m.rem : null;
+        const sav10 = m ? m.sav10 : 0;
+        const netRem = m ? m.netRem : null;
+
+        if (hasSalary) {
+          totalSav10 += sav10 || 0;
+          totalNetRem += netRem || 0;
+        }
+
+        return {
+          ym,
+          monthNum: mNum,
+          hasSalary,
+          overtime,
+          salary,
+          cost,
+          rem,
+          sav10,
+          netRem,
+        };
+      });
+
+      return {
+        months: cols,
+        totalSav10,
+        totalNetRem,
+        settlement: totalSav10 + totalNetRem,
+      };
+    });
+
+    watch(availableHalvesAll, (list) => {
+      if ((!selectedHalfSheet.value || !list.includes(selectedHalfSheet.value)) && list.length > 0) {
+        selectedHalfSheet.value = list[0];
+      }
+    }, { immediate: true });
 
     /* ---------- 傾向・比較分析 ---------- */
     const analyticsStats = computed(() => {
@@ -1268,15 +1749,15 @@ createApp({
       const ctx2 = document.getElementById('overtimeChart');
       if (!ctx1 || !ctx2) return;
 
-      const confirmed = monthlyComputedList.value.filter(m => m.isConfirmed);
+      const withSalary = monthlyComputedList.value.filter(m => m.hasSalary);
       let labels = [], salaries = [], costs = [], netRems = [], overtimes = [];
 
       if (trendMode.value === 'yearly') {
         const yMap = new Map();
-        confirmed.forEach(m => {
+        withSalary.forEach(m => {
           if (!yMap.has(m.year)) yMap.set(m.year, { cnt: 0, s: 0, c: 0, n: 0, o: 0, oc: 0 });
           const g = yMap.get(m.year);
-          g.cnt++; g.s += m.salary; g.c += m.cost; g.n += (m.netRem || 0);
+          g.cnt++; g.s += m.salary; g.c += (m.cost || 0); g.n += (m.netRem || 0);
           if (m.ot !== null) { g.o += m.ot; g.oc++; }
         });
         for (const [y, g] of yMap.entries()) {
@@ -1296,11 +1777,11 @@ createApp({
           overtimes.push(h.avgOt === '—' ? 0 : Number(h.avgOt));
         });
       } else {
-        const recent = confirmed.slice(-24);
+        const recent = withSalary.slice(-24);
         recent.forEach(m => {
           labels.push(m.ym);
           salaries.push(m.salary);
-          costs.push(m.cost);
+          costs.push(m.cost || 0);
           netRems.push(m.netRem || 0);
           overtimes.push(m.ot || 0);
         });
@@ -1396,12 +1877,10 @@ createApp({
 
     /* ---------- 起動時処理 ---------- */
     onMounted(async () => {
-      // Service Worker 登録（オフライン起動用）
       if ('serviceWorker' in navigator) {
         navigator.serviceWorker.register('./sw.js').catch(() => {});
       }
 
-      // オンライン/オフライン検知 & 復帰時自動同期
       window.addEventListener('online', () => {
         isOnline.value = true;
         showToast('オンラインに復帰しました。同期します...');
@@ -1412,7 +1891,6 @@ createApp({
         showToast('オフラインになりました（端末内に保存されます）', 'warn');
       });
 
-      // 共有URLパラメータ（?api=...&token=...）の自動取り込み
       const params = new URLSearchParams(window.location.search);
       const qApi = params.get('api');
       const qToken = params.get('token');
@@ -1422,15 +1900,12 @@ createApp({
         configForm.token = qToken;
         localStorage.setItem('kakeibo_api_url', qApi);
         localStorage.setItem('kakeibo_token', qToken);
-        // URLバーからトークンを消して安全に保つ
         window.history.replaceState({}, document.title, window.location.pathname);
         autoFullSync = true;
       }
 
-      // 1. まずローカルIndexedDBから爆速表示
       await loadFromLocalDB();
 
-      // 2. 設定済み＆オンラインなら裏で最新同期
       if (isConfigured.value && isOnline.value) {
         syncNow(autoFullSync || monthlies.value.length === 0);
       }
@@ -1440,14 +1915,16 @@ createApp({
       tabs, activeTab, isOnline, isSyncing, role, isConfigured, isAdmin,
       lastSyncTime, configForm, viewerTokenInput, toast,
       monthlies, details, outboxDetails, outboxMonthlies, master,
-      selectedYm, detailSearch, detailCategoryFilter, trendMode, analyticsPeriod,
+      selectedYm, selectedHalfSheet, detailSearch, detailCategoryFilter, trendMode, analyticsPeriod,
       amountInput, form, monthlyModal,
-      pendingCount, pendingDetailIds, activeDetailsCount,
+      pendingCount, pendingDetailIds, activeDetailsCount, autoMovedUuidSet,
       currentMonthDetails, filteredMonthDetails, filteredMonthSum, currentMonthlyView,
-      halfYearSummaries, availableYears, availableHalves, analyticsStats,
-      fmtYen, fmtSignedYen, calcHalfLabel, shiftMonth,
+      halfYearSummaries, availableYears, availableHalves, availableHalvesAll,
+      halfSheetIndex, halfSheetData, analyticsStats,
+      fmtYen, fmtSignedYen, calcHalfLabel, getPrevYm, shiftMonth, shiftHalfSheet, jumpToMonth,
       selectQuickPlace, resetForm, submitDetail, editDetail, deleteDetail,
-      openMonthlyModal, saveMonthlySummary, syncNow, saveConfigAndSync, copyViewerShareUrl,
+      openMonthlyModal, saveMonthlySummary, deleteMonthlySummary,
+      syncNow, saveConfigAndSync, copyViewerShareUrl,
     };
   }
 }).mount('#app');
