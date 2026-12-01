@@ -102,7 +102,7 @@
       <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-3 flex items-center justify-between gap-2">
         <button @click="shiftMonth(-1)" class="p-2 rounded-xl hover:bg-slate-100 text-slate-600 font-bold">◀</button>
         <div class="flex items-center gap-2">
-          <input type="month" v-model="selectedYm"
+          <input type="month" v-model="selectedYm" @change="onManualMonthChange"
             class="font-bold text-base sm:text-lg bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 text-slate-800 focus:outline-none focus:ring-2 focus:ring-sky-500" />
           <span class="text-xs px-2 py-1 rounded-lg bg-slate-100 text-slate-600 font-medium hidden sm:inline">
             {{ calcHalfLabel(selectedYm) }}
@@ -769,7 +769,12 @@
             class="w-full px-3 py-2 rounded-xl border border-slate-300 font-bold text-right" />
         </div>
         <div>
-          <label class="block text-xs font-semibold text-slate-600 mb-1">月コスト (固定費枠・円)</label>
+          <label class="flex items-center justify-between text-xs font-semibold text-slate-600 mb-1">
+            <span>月コスト (固定費枠・円)</span>
+            <span v-if="monthlyModal.costAutoFilledFrom" class="text-[11px] font-normal text-sky-600">
+              {{ monthlyModal.costAutoFilledFrom }} の数値を自動入力
+            </span>
+          </label>
           <input type="number" inputmode="numeric" v-model="monthlyModal.cost" placeholder="例: 284949"
             class="w-full px-3 py-2 rounded-xl border border-slate-300 font-bold text-right" />
         </div>
@@ -1175,6 +1180,7 @@ createApp({
     });
 
     const selectedYm = ref(getCurrentYm());
+    const hasUserSelectedMonth = ref(false);
     const selectedHalfSheet = ref('');
     const detailSearch = ref('');
     const detailCategoryFilter = ref('');
@@ -1259,6 +1265,7 @@ createApp({
       memo: '',
       hasExistingData: false,
       willRolloverHint: false,
+      costAutoFilledFrom: '',
     });
 
     const pendingCount = computed(() => outboxDetails.value.length + outboxMonthlies.value.length);
@@ -1499,14 +1506,70 @@ createApp({
       return `${m[1]}年${Number(m[2]) <= 6 ? '上期' : '下期'}`;
     }
 
+    function onManualMonthChange() {
+      hasUserSelectedMonth.value = true;
+    }
+
     function shiftMonth(delta) {
+      hasUserSelectedMonth.value = true;
       selectedYm.value = addMonthsYm(selectedYm.value, delta);
     }
 
     function jumpToMonth(ym) {
+      hasUserSelectedMonth.value = true;
       selectedYm.value = ym;
       activeTab.value = 'monthly';
       window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    /* ---------- 「給料・固定費を編集」の入力が完了している最新月を取得 ---------- */
+    function getLatestCompletedYm() {
+      const hasNum = (v) => v !== '' && v !== null && v !== undefined && !isNaN(Number(v));
+      // 給料(手取り)と月コストの両方が入力済みの最新月を優先
+      const bothCompleted = monthlies.value.filter(m =>
+        m['年月'] && hasNum(m['給料_手取り']) && hasNum(m['月コスト'])
+      );
+      const candidates = bothCompleted.length > 0
+        ? bothCompleted
+        : monthlies.value.filter(m => m['年月'] && hasNum(m['給料_手取り']));
+      if (candidates.length === 0) return null;
+      candidates.sort((a, b) => String(b['年月']).localeCompare(String(a['年月'])));
+      return candidates[0]['年月'];
+    }
+
+    function applyInitialSelectedMonth() {
+      if (hasUserSelectedMonth.value) return;
+      const latestYm = getLatestCompletedYm();
+      if (latestYm) {
+        selectedYm.value = latestYm;
+        if (!form.isEdit) form.ym = latestYm;
+      }
+    }
+
+    /* ---------- 指定月の「月コスト」デフォルト値を先月から取得 ---------- */
+    function getDefaultCostForYm(ym) {
+      const hasNum = (v) => v !== '' && v !== null && v !== undefined && !isNaN(Number(v));
+      const prevYm = getPrevYm(ym);
+      // 1. まず先月(ym - 1ヶ月)の数値を優先取得
+      const prevRow = monthlies.value.find(m => m['年月'] === prevYm && hasNum(m['月コスト']));
+      if (prevRow) {
+        return { cost: Number(prevRow['月コスト']), sourceYm: prevYm };
+      }
+      // 2. 先月が未入力の場合は、対象月より前で入力済みの最新月コストを取得
+      const earlier = monthlies.value
+        .filter(m => m['年月'] && String(m['年月']) < String(ym) && hasNum(m['月コスト']))
+        .sort((a, b) => String(b['年月']).localeCompare(String(a['年月'])));
+      if (earlier.length > 0) {
+        return { cost: Number(earlier[0]['月コスト']), sourceYm: earlier[0]['年月'] };
+      }
+      // 3. それでも無ければ全期間で最新の月コストを取得
+      const anyLatest = monthlies.value
+        .filter(m => m['年月'] && hasNum(m['月コスト']))
+        .sort((a, b) => String(b['年月']).localeCompare(String(a['年月'])));
+      if (anyLatest.length > 0) {
+        return { cost: Number(anyLatest[0]['月コスト']), sourceYm: anyLatest[0]['年月'] };
+      }
+      return { cost: '', sourceYm: '' };
     }
 
     /* ---------- 給料入力済み＆確定判定 ---------- */
@@ -1759,14 +1822,21 @@ createApp({
     function openMonthlyModal() {
       const v = currentMonthlyView.value;
       let defaultCost = v.cost;
-      if (defaultCost === '') {
-        const sorted = [...monthlies.value].filter(m => m['月コスト'] !== '' && m['月コスト'] !== null).sort((a, b) => b['年月'].localeCompare(a['年月']));
-        if (sorted.length > 0) defaultCost = sorted[0]['月コスト'];
+      let autoFilledFrom = '';
+      if (defaultCost === '' || defaultCost === null || defaultCost === undefined) {
+        const prevInfo = getDefaultCostForYm(selectedYm.value);
+        defaultCost = prevInfo.cost;
+        if (prevInfo.sourceYm) {
+          autoFilledFrom = prevInfo.sourceYm === getPrevYm(selectedYm.value)
+            ? `先月 (${prevInfo.sourceYm})`
+            : prevInfo.sourceYm;
+        }
       }
       monthlyModal.salary = v.salary;
       monthlyModal.cost = defaultCost;
       monthlyModal.overtime = v.overtime;
       monthlyModal.memo = v.memo;
+      monthlyModal.costAutoFilledFrom = autoFilledFrom;
       monthlyModal.hasExistingData = (v.salary !== '' || v.cost !== '' || v.overtime !== '' || v.memo !== '');
       monthlyModal.willRolloverHint = !hasSalaryForYm(selectedYm.value) && hasSalaryForYm(getPrevYm(selectedYm.value));
       monthlyModal.open = true;
@@ -2494,9 +2564,11 @@ createApp({
       }
 
       await loadFromLocalDB();
+      applyInitialSelectedMonth();
 
       if (isConfigured.value && isOnline.value) {
-        syncNow(autoFullSync || monthlies.value.length === 0);
+        await syncNow(autoFullSync || monthlies.value.length === 0);
+        applyInitialSelectedMonth();
       }
     });
 
@@ -2513,7 +2585,7 @@ createApp({
       spendUsagePct, netRemBannerClass, netRemTextClass, spendUsageBarClass, netRemStatusSummary,
       halfYearSummaries, availableYears, availableHalves, availableHalvesAll,
       halfSheetIndex, halfSheetData, analyticsStats,
-      fmtYen, fmtSignedYen, calcHalfLabel, getPrevYm, shiftMonth, shiftHalfSheet, jumpToMonth,
+      fmtYen, fmtSignedYen, calcHalfLabel, getPrevYm, onManualMonthChange, shiftMonth, shiftHalfSheet, jumpToMonth,
       selectQuickPlace, selectQuickContent, applyPlaceSuggestion, applyContentSuggestion,
       resetForm, handleFormSubmit, confirmUnifyAndSubmit, editDetail, deleteDetail,
       openMonthlyModal, saveMonthlySummary, deleteMonthlySummary,
