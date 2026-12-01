@@ -188,7 +188,7 @@
       <div v-if="isAdmin" class="bg-white rounded-2xl shadow-sm border border-slate-200 p-4">
         <div class="flex items-center justify-between mb-3">
           <h3 class="font-bold text-slate-800 text-sm sm:text-base">
-            {{ form.isEdit ? '明細を編集' : 'クイック入力' }}
+            クイック入力
           </h3>
           <div class="flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg text-xs font-bold">
             <button type="button" @click="form.isIncome = false"
@@ -308,13 +308,9 @@
           </div>
 
           <div class="flex items-center justify-end gap-2 pt-1">
-            <button v-if="form.isEdit" type="button" @click="resetForm"
-              class="px-4 py-2 rounded-xl border border-slate-300 text-sm font-semibold text-slate-600 hover:bg-slate-50">
-              キャンセル
-            </button>
             <button type="submit"
               class="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 active:scale-[0.99] text-white font-bold text-sm shadow-sm transition">
-              {{ form.isEdit ? '更新する' : '登録する' }}
+              登録する
             </button>
           </div>
         </form>
@@ -750,6 +746,146 @@
        カスタムモーダル群（ブラウザ標準ダイアログは一切使用しない）
   ============================================================ -->
 
+  <!-- 0. 明細編集モーダル（その場で編集・スクロール不要） -->
+  <div v-if="editDetailModal.open" class="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[1px] flex items-end sm:items-center justify-center p-0 sm:p-4" @click.self="closeEditDetailModal">
+    <div class="bg-white rounded-t-2xl sm:rounded-2xl max-w-lg w-full max-h-[92vh] flex flex-col shadow-2xl overflow-hidden">
+      <!-- ヘッダー -->
+      <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between gap-2 shrink-0">
+        <div class="flex items-center gap-2">
+          <h3 class="font-bold text-slate-900 text-base">明細を編集</h3>
+          <div class="flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg text-xs font-bold">
+            <button type="button" @click="editDetailModal.isIncome = false"
+              class="px-2 py-0.5 rounded-md transition"
+              :class="!editDetailModal.isIncome ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'">
+              支出 (＋)
+            </button>
+            <button type="button" @click="editDetailModal.isIncome = true"
+              class="px-2 py-0.5 rounded-md transition"
+              :class="editDetailModal.isIncome ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-500'">
+              補填 (－)
+            </button>
+          </div>
+        </div>
+        <button type="button" @click="closeEditDetailModal" class="w-8 h-8 rounded-full hover:bg-slate-100 text-slate-400 hover:text-slate-600 font-bold">✕</button>
+      </div>
+
+      <!-- フォーム本体（縦スクロール可） -->
+      <form @submit.prevent="handleEditModalSubmit" class="p-4 sm:p-5 overflow-y-auto space-y-3 flex-1">
+        <div class="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+          <!-- 金額 -->
+          <div class="sm:col-span-5">
+            <label class="block text-[11px] font-semibold text-slate-500 mb-1">金額 (円)</label>
+            <input type="number" inputmode="numeric" v-model="editDetailModal.amount" required placeholder="例: 3500"
+              class="w-full px-3 py-2 rounded-xl border border-slate-300 text-lg font-bold text-right focus:outline-none focus:ring-2 focus:ring-sky-500" />
+          </div>
+
+          <!-- 支払場所 -->
+          <div class="sm:col-span-7">
+            <label class="block text-[11px] font-semibold text-slate-500 mb-1">支払場所</label>
+            <input type="text" v-model="editDetailModal.place" list="place-datalist" placeholder="Amazon, コストコ 等"
+              class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-sky-500" />
+            <div v-if="liveEditPlaceSuggestion" class="mt-1 flex items-center gap-1.5 text-[11px] text-sky-700 bg-sky-50 border border-sky-200 rounded-lg px-2 py-1">
+              <span class="truncate">統一候補: <strong>{{ liveEditPlaceSuggestion.canonical }}</strong></span>
+              <button type="button" @click="applyEditPlaceSuggestion"
+                class="ml-auto px-2 py-0.5 rounded bg-sky-600 text-white font-bold shrink-0 hover:bg-sky-700">
+                統一
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 内容 -->
+        <div>
+          <label class="block text-[11px] font-semibold text-slate-500 mb-1">内容</label>
+          <input type="text" v-model="editDetailModal.content" list="content-datalist" placeholder="食料品、日用品など"
+            class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-sky-500" />
+          <div v-if="liveEditContentSuggestion" class="mt-1 flex items-center gap-1.5 text-[11px] text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2 py-1">
+            <span class="truncate">統一候補: <strong>{{ liveEditContentSuggestion.canonical }}</strong></span>
+            <button type="button" @click="applyEditContentSuggestion"
+              class="ml-auto px-2 py-0.5 rounded bg-emerald-600 text-white font-bold shrink-0 hover:bg-emerald-700">
+              統一
+            </button>
+          </div>
+        </div>
+
+        <!-- よく使う店チップ -->
+        <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+          <span class="text-[11px] text-slate-400 shrink-0">店:</span>
+          <button type="button" v-for="p in placeSuggestions.slice(0, 10)" :key="'edit-chip-p-'+p" @click="selectEditQuickPlace(p)"
+            class="px-2.5 py-1 rounded-full text-xs border shrink-0 transition"
+            :class="editDetailModal.place === p ? 'bg-sky-600 text-white border-sky-600 font-bold' : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'">
+            {{ p }}
+          </button>
+        </div>
+
+        <!-- よく使う内容チップ -->
+        <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+          <span class="text-[11px] text-slate-400 shrink-0">内容:</span>
+          <button type="button" v-for="c in contentSuggestions.slice(0, 10)" :key="'edit-chip-c-'+c" @click="selectEditQuickContent(c)"
+            class="px-2.5 py-1 rounded-full text-xs border shrink-0 transition"
+            :class="editDetailModal.content === c ? 'bg-emerald-600 text-white border-emerald-600 font-bold' : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'">
+            {{ c }}
+          </button>
+        </div>
+
+        <!-- 支払方法 -->
+        <div>
+          <label class="block text-[11px] font-semibold text-slate-500 mb-1">支払方法</label>
+          <div class="grid grid-cols-4 gap-1.5">
+            <button type="button" v-for="pm in master.paymentMethods" :key="'edit-pm-'+pm" @click="editDetailModal.paymentMethod = pm"
+              class="py-2 rounded-xl text-xs font-semibold border transition truncate px-1"
+              :class="editDetailModal.paymentMethod === pm ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'">
+              {{ pm }}
+            </button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+          <!-- カテゴリ -->
+          <div class="col-span-2 sm:col-span-1">
+            <label class="block text-[11px] font-semibold text-slate-500 mb-1">カテゴリ</label>
+            <select v-model="editDetailModal.category"
+              class="w-full px-2.5 py-2 rounded-xl border border-slate-300 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-sky-500">
+              <option v-for="c in master.categories" :key="'edit-cat-'+c" :value="c">{{ c }}</option>
+            </select>
+          </div>
+
+          <!-- 購入日 -->
+          <div>
+            <label class="block text-[11px] font-semibold text-slate-500 mb-1">購入日</label>
+            <input type="date" v-model="editDetailModal.purchaseDate"
+              class="w-full px-2 py-2 rounded-xl border border-slate-300 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-sky-500" />
+          </div>
+
+          <!-- 計上月 -->
+          <div>
+            <label class="block text-[11px] font-semibold text-slate-500 mb-1">計上月</label>
+            <input type="month" v-model="editDetailModal.ym"
+              class="w-full px-2 py-2 rounded-xl border border-slate-300 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-sky-500" />
+          </div>
+        </div>
+
+        <!-- フッター操作ボタン -->
+        <div class="flex items-center justify-between gap-2 pt-3 border-t border-slate-100">
+          <button type="button" @click="deleteFromEditModal"
+            class="px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs sm:text-sm font-bold">
+            削除
+          </button>
+          <div class="flex items-center gap-2">
+            <button type="button" @click="closeEditDetailModal"
+              class="px-4 py-2 rounded-xl border border-slate-300 text-sm font-semibold text-slate-600 hover:bg-slate-50">
+              キャンセル
+            </button>
+            <button type="submit"
+              class="px-5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-bold shadow-sm">
+              更新する
+            </button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- 1. 月次サマリー編集モーダル -->
   <div v-if="monthlyModal.open" class="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4" @click.self="monthlyModal.open = false">
     <div class="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl space-y-4">
@@ -877,11 +1013,11 @@
       <div class="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2 border-t border-slate-100">
         <button @click="confirmUnifyAndSubmit(false)"
           class="px-4 py-2 rounded-xl border border-slate-300 text-sm font-semibold text-slate-600 hover:bg-slate-50">
-          入力したまま登録
+          {{ unifyModal.source === 'edit' ? '入力したまま更新' : '入力したまま登録' }}
         </button>
         <button @click="confirmUnifyAndSubmit(true)"
           class="px-5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-bold shadow-sm">
-          チェック項目を統一して登録
+          {{ unifyModal.source === 'edit' ? 'チェック項目を統一して更新' : 'チェック項目を統一して登録' }}
         </button>
       </div>
     </div>
@@ -1229,20 +1365,33 @@ createApp({
 
     const unifyModal = reactive({
       open: false,
+      source: 'create', // 'create' | 'edit'
       placeProposal: null,
       contentProposal: null,
       applyPlace: true,
       applyContent: true,
     });
 
+    const editDetailModal = reactive({
+      open: false,
+      uuid: '',
+      originalItem: null,
+      isIncome: false,
+      amount: '',
+      place: '',
+      content: '',
+      paymentMethod: 'd払い',
+      category: '食費',
+      purchaseDate: getTodayStr(),
+      ym: getCurrentYm(),
+    });
+
     const bulkCleanupModal = reactive({ open: false });
     const shareUrlModal = reactive({ open: false, url: '' });
 
-    // クイック入力フォーム
+    // クイック入力フォーム（新規登録専用）
     const amountInput = ref(null);
     const form = reactive({
-      isEdit: false,
-      uuid: '',
       isIncome: false,
       amount: '',
       place: '',
@@ -1254,7 +1403,7 @@ createApp({
     });
 
     watch(selectedYm, (nv) => {
-      if (!form.isEdit) form.ym = nv;
+      form.ym = nv;
     });
 
     const monthlyModal = reactive({
@@ -1397,6 +1546,8 @@ createApp({
 
     const livePlaceSuggestion = computed(() => findUnifyProposal(form.place, placeFreqMap.value, PLACE_ALIAS_MAP));
     const liveContentSuggestion = computed(() => findUnifyProposal(form.content, contentFreqMap.value, CONTENT_ALIAS_MAP));
+    const liveEditPlaceSuggestion = computed(() => editDetailModal.open ? findUnifyProposal(editDetailModal.place, placeFreqMap.value, PLACE_ALIAS_MAP) : null);
+    const liveEditContentSuggestion = computed(() => editDetailModal.open ? findUnifyProposal(editDetailModal.content, contentFreqMap.value, CONTENT_ALIAS_MAP) : null);
 
     function applyPlaceSuggestion() {
       if (livePlaceSuggestion.value) {
@@ -1406,6 +1557,16 @@ createApp({
     function applyContentSuggestion() {
       if (liveContentSuggestion.value) {
         selectQuickContent(liveContentSuggestion.value.canonical);
+      }
+    }
+    function applyEditPlaceSuggestion() {
+      if (liveEditPlaceSuggestion.value) {
+        selectEditQuickPlace(liveEditPlaceSuggestion.value.canonical);
+      }
+    }
+    function applyEditContentSuggestion() {
+      if (liveEditContentSuggestion.value) {
+        selectEditQuickContent(liveEditContentSuggestion.value.canonical);
       }
     }
 
@@ -1542,7 +1703,7 @@ createApp({
       const latestYm = getLatestCompletedYm();
       if (latestYm) {
         selectedYm.value = latestYm;
-        if (!form.isEdit) form.ym = latestYm;
+        form.ym = latestYm;
       }
     }
 
@@ -1672,33 +1833,36 @@ createApp({
       return `あと ${fmtYen(v.netRem)} 使える余裕あり`;
     });
 
-    /* ---------- クイック入力・編集・削除 ---------- */
-    function selectQuickPlace(place) {
-      form.place = place;
+    /* ---------- クイック入力・モーダル編集・削除 ---------- */
+    function applyPlaceDefaults(targetForm, place) {
+      targetForm.place = place;
       if (['マルエツ', 'コストコ', 'エイビイ', '業務スーパー', 'ロピア', 'イオン'].includes(place)) {
-        form.category = '食費';
+        targetForm.category = '食費';
       } else if (['マクドナルド', 'スシロー', 'サイゼリヤ', 'しゃぶ葉', 'スタバ', 'ミスド'].includes(place)) {
-        form.category = '外食・カフェ';
+        targetForm.category = '外食・カフェ';
       } else if (['ユニクロ', 'GU'].includes(place)) {
-        form.category = '衣類・美容';
+        targetForm.category = '衣類・美容';
       } else if (['ガソリンスタンド'].includes(place)) {
-        form.category = '車・交通';
+        targetForm.category = '車・交通';
       }
-      if (['コストコ'].includes(place)) form.paymentMethod = 'dカード';
+      if (['コストコ'].includes(place)) targetForm.paymentMethod = 'dカード';
     }
 
-    function selectQuickContent(content) {
-      form.content = content;
-      if (['食料品'].includes(content)) form.category = '食費';
-      else if (['昼食', '夕飯', '朝食'].includes(content)) form.category = '外食・カフェ';
-      else if (['生活用品', 'トイレットペーパー', '洗剤'].includes(content)) form.category = '日用品・家電';
-      else if (['薬代', '診察・治療'].includes(content)) form.category = '医療・薬';
-      else if (['ガソリン'].includes(content)) form.category = '車・交通';
+    function applyContentDefaults(targetForm, content) {
+      targetForm.content = content;
+      if (['食料品'].includes(content)) targetForm.category = '食費';
+      else if (['昼食', '夕飯', '朝食'].includes(content)) targetForm.category = '外食・カフェ';
+      else if (['生活用品', 'トイレットペーパー', '洗剤'].includes(content)) targetForm.category = '日用品・家電';
+      else if (['薬代', '診察・治療'].includes(content)) targetForm.category = '医療・薬';
+      else if (['ガソリン'].includes(content)) targetForm.category = '車・交通';
     }
+
+    function selectQuickPlace(place) { applyPlaceDefaults(form, place); }
+    function selectQuickContent(content) { applyContentDefaults(form, content); }
+    function selectEditQuickPlace(place) { applyPlaceDefaults(editDetailModal, place); }
+    function selectEditQuickContent(content) { applyContentDefaults(editDetailModal, content); }
 
     function resetForm() {
-      form.isEdit = false;
-      form.uuid = '';
       form.isIncome = false;
       form.amount = '';
       form.place = '';
@@ -1706,7 +1870,12 @@ createApp({
       form.ym = selectedYm.value;
     }
 
-    // フォーム送信前チェック：統一提案があればモーダルで提案
+    function closeEditDetailModal() {
+      editDetailModal.open = false;
+      editDetailModal.originalItem = null;
+    }
+
+    // クイック入力（新規登録）送信前チェック
     async function handleFormSubmit() {
       if (!isAdmin.value) return;
       const rawAmt = Number(form.amount);
@@ -1719,6 +1888,7 @@ createApp({
       const cProp = liveContentSuggestion.value;
 
       if (pProp || cProp) {
+        unifyModal.source = 'create';
         unifyModal.placeProposal = pProp;
         unifyModal.contentProposal = cProp;
         unifyModal.applyPlace = Boolean(pProp);
@@ -1727,35 +1897,64 @@ createApp({
         return;
       }
 
-      await executeSubmitDetail();
+      await executeSubmitDetail('create');
+    }
+
+    // 明細編集モーダル送信前チェック
+    async function handleEditModalSubmit() {
+      if (!isAdmin.value) return;
+      const rawAmt = Number(editDetailModal.amount);
+      if (isNaN(rawAmt) || rawAmt === 0) {
+        showToast('金額を入力してください', 'warn');
+        return;
+      }
+
+      const pProp = liveEditPlaceSuggestion.value;
+      const cProp = liveEditContentSuggestion.value;
+
+      if (pProp || cProp) {
+        unifyModal.source = 'edit';
+        unifyModal.placeProposal = pProp;
+        unifyModal.contentProposal = cProp;
+        unifyModal.applyPlace = Boolean(pProp);
+        unifyModal.applyContent = Boolean(cProp);
+        unifyModal.open = true;
+        return;
+      }
+
+      await executeSubmitDetail('edit');
     }
 
     async function confirmUnifyAndSubmit(applyChecked) {
+      const target = unifyModal.source === 'edit' ? editDetailModal : form;
       if (applyChecked) {
         if (unifyModal.applyPlace && unifyModal.placeProposal) {
-          form.place = unifyModal.placeProposal.canonical;
+          target.place = unifyModal.placeProposal.canonical;
         }
         if (unifyModal.applyContent && unifyModal.contentProposal) {
-          form.content = unifyModal.contentProposal.canonical;
+          target.content = unifyModal.contentProposal.canonical;
         }
       }
+      const mode = unifyModal.source;
       unifyModal.open = false;
-      await executeSubmitDetail();
+      await executeSubmitDetail(mode);
     }
 
-    async function executeSubmitDetail() {
-      const rawAmt = Number(form.amount);
-      const signedAmt = form.isIncome ? -Math.abs(Math.round(rawAmt)) : Math.abs(Math.round(rawAmt));
+    async function executeSubmitDetail(mode = 'create') {
+      const isEdit = mode === 'edit';
+      const src = isEdit ? editDetailModal : form;
+      const rawAmt = Number(src.amount);
+      const signedAmt = src.isIncome ? -Math.abs(Math.round(rawAmt)) : Math.abs(Math.round(rawAmt));
       const nowIso = new Date().toISOString();
       const record = {
-        UUID: form.isEdit ? form.uuid : generateUUID(),
-        '計上年月': form.ym || selectedYm.value,
-        '購入日': form.purchaseDate || getTodayStr(),
+        UUID: isEdit ? src.uuid : generateUUID(),
+        '計上年月': src.ym || selectedYm.value,
+        '購入日': src.purchaseDate || getTodayStr(),
         '金額': signedAmt,
-        '支払場所': form.place.trim(),
-        '内容': form.content.trim(),
-        '支払方法': form.paymentMethod,
-        'カテゴリ': form.isIncome ? '補填・入金' : (form.category || 'その他'),
+        '支払場所': src.place.trim(),
+        '内容': src.content.trim(),
+        '支払方法': src.paymentMethod,
+        'カテゴリ': src.isIncome ? '補填・入金' : (src.category || 'その他'),
         '削除フラグ': 0,
         '更新日時': nowIso,
       };
@@ -1764,9 +1963,13 @@ createApp({
       await dbPutMany('outbox_details', [record]);
       upsertLocalDetailState(record);
 
-      const wasEdit = form.isEdit;
-      resetForm();
-      showToast(wasEdit ? '明細を更新しました' : '明細を登録しました');
+      if (isEdit) {
+        closeEditDetailModal();
+        showToast('明細を更新しました');
+      } else {
+        resetForm();
+        showToast('明細を登録しました');
+      }
 
       if (isOnline.value && isConfigured.value) {
         syncNow(false);
@@ -1774,18 +1977,45 @@ createApp({
     }
 
     function editDetail(item) {
-      form.isEdit = true;
-      form.uuid = item.UUID;
+      if (!isAdmin.value) return;
+      editDetailModal.uuid = item.UUID;
+      editDetailModal.originalItem = item;
       const amt = Number(item['金額']) || 0;
-      form.isIncome = amt < 0;
-      form.amount = Math.abs(amt);
-      form.place = item['支払場所'] || '';
-      form.content = item['内容'] || '';
-      form.paymentMethod = item['支払方法'] || 'd払い';
-      form.category = item['カテゴリ'] || 'その他';
-      form.purchaseDate = item['購入日'] || getTodayStr();
-      form.ym = item['計上年月'] || selectedYm.value;
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      editDetailModal.isIncome = amt < 0;
+      editDetailModal.amount = Math.abs(amt);
+      editDetailModal.place = item['支払場所'] || '';
+      editDetailModal.content = item['内容'] || '';
+      editDetailModal.paymentMethod = item['支払方法'] || 'd払い';
+      editDetailModal.category = item['カテゴリ'] || 'その他';
+      editDetailModal.purchaseDate = item['購入日'] || getTodayStr();
+      editDetailModal.ym = item['計上年月'] || selectedYm.value;
+      editDetailModal.open = true;
+    }
+
+    async function deleteFromEditModal() {
+      const item = editDetailModal.originalItem;
+      if (!item) return;
+      const ok = await openConfirmModal({
+        title: '明細を削除',
+        message: `「${item['支払場所'] || '(場所なし)'} ${item['内容'] || ''} (${fmtYen(item['金額'])})」
+この明細を削除しますか？`,
+        okText: '削除する',
+        danger: true,
+      });
+      if (!ok) return;
+
+      const deletedRecord = {
+        ...item,
+        '削除フラグ': 1,
+        '更新日時': new Date().toISOString(),
+      };
+      await dbPutMany('details', [deletedRecord]);
+      await dbPutMany('outbox_details', [deletedRecord]);
+      upsertLocalDetailState(deletedRecord);
+
+      closeEditDetailModal();
+      showToast('明細を削除しました');
+      if (isOnline.value && isConfigured.value) syncNow(false);
     }
 
     async function deleteDetail(item) {
@@ -2575,19 +2805,22 @@ createApp({
     return {
       tabs, activeTab, isOnline, isSyncing, role, isConfigured, isAdmin,
       lastSyncTime, configForm, viewerTokenInput, toast,
-      confirmModal, unifyModal, bulkCleanupModal, shareUrlModal,
+      confirmModal, unifyModal, editDetailModal, bulkCleanupModal, shareUrlModal,
       monthlies, details, outboxDetails, outboxMonthlies, master,
       selectedYm, selectedHalfSheet, detailSearch, detailCategoryFilter, trendMode, analyticsPeriod,
       amountInput, form, monthlyModal,
       pendingCount, pendingDetailIds, activeDetailsCount, autoMovedUuidSet,
-      placeSuggestions, contentSuggestions, livePlaceSuggestion, liveContentSuggestion, bulkCleanupGroups,
+      placeSuggestions, contentSuggestions, livePlaceSuggestion, liveContentSuggestion,
+      liveEditPlaceSuggestion, liveEditContentSuggestion, bulkCleanupGroups,
       currentMonthDetails, filteredMonthDetails, filteredMonthSum, currentMonthlyView,
       spendUsagePct, netRemBannerClass, netRemTextClass, spendUsageBarClass, netRemStatusSummary,
       halfYearSummaries, availableYears, availableHalves, availableHalvesAll,
       halfSheetIndex, halfSheetData, analyticsStats,
       fmtYen, fmtSignedYen, calcHalfLabel, getPrevYm, onManualMonthChange, shiftMonth, shiftHalfSheet, jumpToMonth,
-      selectQuickPlace, selectQuickContent, applyPlaceSuggestion, applyContentSuggestion,
-      resetForm, handleFormSubmit, confirmUnifyAndSubmit, editDetail, deleteDetail,
+      selectQuickPlace, selectQuickContent, selectEditQuickPlace, selectEditQuickContent,
+      applyPlaceSuggestion, applyContentSuggestion, applyEditPlaceSuggestion, applyEditContentSuggestion,
+      resetForm, closeEditDetailModal, handleFormSubmit, handleEditModalSubmit, confirmUnifyAndSubmit,
+      editDetail, deleteDetail, deleteFromEditModal,
       openMonthlyModal, saveMonthlySummary, deleteMonthlySummary,
       openBulkCleanupModal, applyBulkCleanupGroup, resolveConfirmModal,
       syncNow, saveConfigAndSync, copyViewerShareUrl,
